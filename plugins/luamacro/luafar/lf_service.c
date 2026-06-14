@@ -228,6 +228,7 @@ static UINT64 get_env_flag(lua_State *L, int pos, int *success)
 	int dummy;
 	const char *str;
 	INT64 ret = 0;
+	int top = lua_gettop(L);
 
 	if (success)
 		*success = TRUE;
@@ -248,11 +249,22 @@ static UINT64 get_env_flag(lua_State *L, int pos, int *success)
 			str = lua_tostring(L, pos);
 			lua_getfield(L, LUA_REGISTRYINDEX, FAR_FLAGSTABLE);
 			lua_getfield(L, -1, str);
+
+			if (lua_isnil(L, -1)) // not found in far.Flags, look into far.Colors
+			{
+				if ((lua_getglobal(L, "far"), !lua_istable(L,-1))
+						|| (lua_getfield(L,-1,"Colors"), !lua_istable(L,-1)))
+				{
+					*success = FALSE;
+					break;
+				}
+				lua_getfield(L, -1, str);
+			}
+
 			if (lua_type(L, -1) == LUA_TNUMBER)
 				ret = (__int64)lua_tonumber(L, -1); // IMPORTANT: cast to signed integer.
 			else if (!bit64_getvalue(L, -1, &ret))
 				*success = FALSE;
-			lua_pop(L, 2);
 			break;
 
 		default:
@@ -261,6 +273,7 @@ static UINT64 get_env_flag(lua_State *L, int pos, int *success)
 			break;
 	}
 
+	lua_settop(L, top);
 	return ret;
 }
 
@@ -609,10 +622,9 @@ void PushPanelItem(lua_State *L, const struct PluginPanelItem *PanelItem, int No
 	/* not clear why custom columns are defined on per-file basis */
 	if (PanelItem->CustomColumnNumber > 0)
 	{
-		int j;
 		lua_createtable(L, (int)PanelItem->CustomColumnNumber, 0);
 
-		for(j=0; j < (int)PanelItem->CustomColumnNumber; j++)
+		for(int j=0; j < (int)PanelItem->CustomColumnNumber; j++)
 			PutWStrToArray(L, j+1, PanelItem->CustomColumnData[j], -1);
 
 		lua_setfield(L, -2, "CustomColumnData");
@@ -658,10 +670,9 @@ static void PutRECTToTable(lua_State *L, const char* key, RECT rect)
 
 void PushPanelItems(lua_State *L, const struct PluginPanelItem *PanelItems, size_t ItemsNumber, int NoUserData)
 {
-	int i;
 	lua_createtable(L, (int)ItemsNumber, 0); // "PanelItems"
 
-	for(i=0; i < (int)ItemsNumber; i++)
+	for(int i=0; i < (int)ItemsNumber; i++)
 	{
 		PushPanelItem(L, PanelItems + i, NoUserData);
 		lua_rawseti(L, -2, i+1);
@@ -671,15 +682,15 @@ void PushPanelItems(lua_State *L, const struct PluginPanelItem *PanelItems, size
 
 static int far_PluginStartupInfo(lua_State *L)
 {
-	const wchar_t *p;
 	intptr_t len=0;
 	TPluginData *pd = GetPluginData(L);
 	lua_createtable(L, 0, 4);
 	PutWStrToTable(L, "ModuleName", pd->Info->ModuleName, -1);
 
-	for(p=pd->Info->ModuleName; *p; p++)
+	for(const wchar_t *p = pd->Info->ModuleName; *p; p++)
 	{
-		if (*p==L'\\') len = p - pd->Info->ModuleName;
+		if (*p == L'\\')
+			len = p - pd->Info->ModuleName;
 	}
 
 	PutWStrToTable(L, "ModuleDir", pd->Info->ModuleName, len+1);
@@ -1001,18 +1012,16 @@ static int editor_UndoRedo(lua_State *L)
 
 static void FillKeyBarTitles(lua_State *L, int src_pos, struct KeyBarTitles *kbt)
 {
-	int store_pos, i;
-	size_t size;
 	lua_newtable(L);
-	store_pos = lua_gettop(L);
+	int store_pos = lua_gettop(L);
 	//-------------------------------------------------------------------------
 	memset(kbt, 0, sizeof(*kbt));
 	kbt->CountLabels = lua_objlen(L, src_pos);
-	size = kbt->CountLabels * sizeof(struct KeyBarLabel);
+	size_t size = kbt->CountLabels * sizeof(struct KeyBarLabel);
 	kbt->Labels = (struct KeyBarLabel*)lua_newuserdata(L, size);
 	memset(kbt->Labels, 0, size);
 
-	for(i=0; i < (int)kbt->CountLabels; i++)
+	for(int i=0; i < (int)kbt->CountLabels; i++)
 	{
 		lua_rawgeti(L, src_pos, i+1);
 
@@ -1024,7 +1033,7 @@ static void FillKeyBarTitles(lua_State *L, int src_pos, struct KeyBarTitles *kbt
 		}
 
 		kbt->Labels[i].Key.VirtualKeyCode = GetOptIntFromTable(L, "VirtualKeyCode", 0);
-		kbt->Labels[i].Key.ControlKeyState = CAST(DWORD,CheckFlagsFromTable(L, -1, "ControlKeyState"));
+		kbt->Labels[i].Key.ControlKeyState = (DWORD) CheckFlagsFromTable(L, -1, "ControlKeyState");
 		//-----------------------------------------------------------------------
 		lua_getfield(L, -1, "Text");
 		kbt->Labels[i].Text = StoreTempString(L, store_pos);
@@ -1175,9 +1184,8 @@ static int PushBookmarks(lua_State *L, int command)
 		ebm->Size = size;
 		if (GetPluginData(L)->Info->EditorControl(EditorId, command, 0, ebm))
 		{
-			int i;
 			lua_createtable(L, (int)ebm->Count, 0);
-			for(i=0; i < (int)ebm->Count; i++)
+			for(int i=0; i < (int)ebm->Count; i++)
 			{
 				lua_pushinteger(L, i+1);
 				lua_createtable(L, 0, 4);
@@ -1283,7 +1291,7 @@ static int FillEditorSelect(lua_State *L, int pos_table, struct EditorSelect *es
 {
 	int success;
 	lua_getfield(L, pos_table, "BlockType");
-	es->BlockType = CAST(int, get_env_flag(L, -1, &success));
+	es->BlockType = (int) get_env_flag(L, -1, &success);
 
 	if (!success)
 	{
@@ -1311,7 +1319,7 @@ static int editor_Select(lua_State *L)
 		success = FillEditorSelect(L, 2, &es);
 	else
 	{
-		es.BlockType = CAST(int, check_env_flag(L, 2));
+		es.BlockType = (int) check_env_flag(L, 2);
 		es.BlockStartLine = luaL_optinteger(L, 3, 0) - 1;
 		es.BlockStartPos  = luaL_optinteger(L, 4, 0) - 1;
 		es.BlockWidth     = luaL_optinteger(L, 5, -1);
@@ -1427,9 +1435,9 @@ int GetFarColor(lua_State *L, int pos, struct FarColor* Color)
 	{
 		lua_pushvalue(L, pos);
 		Color->Flags = CheckFlagsFromTable(L, -1, "Flags");
-		Color->Foreground.ForegroundColor = CAST(COLORREF, GetOptNumFromTable(L, "ForegroundColor", 0));
-		Color->Background.BackgroundColor = CAST(COLORREF, GetOptNumFromTable(L, "BackgroundColor", 0));
-		Color->Underline.UnderlineColor = CAST(COLORREF, GetOptNumFromTable(L, "UnderlineColor", 0));
+		Color->Foreground.ForegroundColor = (COLORREF) GetOptNumFromTable(L, "ForegroundColor", 0);
+		Color->Background.BackgroundColor = (COLORREF) GetOptNumFromTable(L, "BackgroundColor", 0);
+		Color->Underline.UnderlineColor = (COLORREF) GetOptNumFromTable(L, "UnderlineColor", 0);
 		Color->Reserved = 0;
 		lua_pop(L, 1);
 		return 1;
@@ -1459,7 +1467,7 @@ void PushFarColor(lua_State *L, const struct FarColor* Color)
 static void GetOptGuid(lua_State *L, int pos, GUID* target, const GUID* source)
 {
 	if (lua_type(L, pos) == LUA_TSTRING && lua_objlen(L, pos) >= sizeof(GUID))
-		*target = *CAST(const GUID*, lua_tostring(L, pos));
+		*target = *(const GUID*) lua_tostring(L, pos);
 	else if (lua_isnoneornil(L, pos))
 		*target = *source;
 	else
@@ -1478,7 +1486,7 @@ static int editor_AddColor(lua_State *L)
 	ec.EndPos       = luaL_checkinteger(L, 4) - 1;
 	ec.Flags        = OptFlags(L, 5, 0);
 	luaL_argcheck(L, GetFarColor(L, 6, &ec.Color), 6, "table or number expected");
-	ec.Priority     = CAST(unsigned, luaL_optnumber(L, 7, EDITOR_COLOR_NORMAL_PRIORITY));
+	ec.Priority     = (unsigned) luaL_optnumber(L, 7, EDITOR_COLOR_NORMAL_PRIORITY);
 	GetOptGuid(L, 8, &ec.Owner, pd->PluginId);
 	lua_pushboolean(L, pd->Info->EditorControl(EditorId, ECTL_ADDCOLOR, 0, &ec) != 0);
 	return 1;
@@ -1595,7 +1603,7 @@ void FillInputRecord(lua_State *L, int pos, INPUT_RECORD *ir)
 	memset(ir, 0, sizeof(INPUT_RECORD));
 	// determine event type
 	lua_getfield(L, pos, "EventType");
-	ir->EventType = CAST(WORD, get_env_flag(L, -1, &success));
+	ir->EventType = (WORD) get_env_flag(L, -1, &success);
 	if (success)
 	{
 		if (ir->EventType == 0)
@@ -1841,13 +1849,13 @@ static int far_Menu(lua_State *L)
 	intptr_t *pBreakCode = NULL;
 	if (lua_type(L, POS_BKEYS) == LUA_TSTRING)
 	{
-		const char *q, *ptr = lua_tostring(L, POS_BKEYS);
+		const char *ptr = lua_tostring(L, POS_BKEYS);
 		lua_newtable(L);
 		while (*ptr)
 		{
 			while (isspace(*ptr)) ptr++;
 			if (*ptr == 0) break;
-			q = ptr++;
+			const char *q = ptr++;
 			while(*ptr && !isspace(*ptr)) ptr++;
 			lua_createtable(L,0,1);
 			lua_pushlstring(L,q,ptr-q);
@@ -1861,8 +1869,6 @@ static int far_Menu(lua_State *L)
 
 	if (NumBreakCodes)
 	{
-		char buf[32];
-		int ind;
 		struct FarKey* BreakKeys = (struct FarKey*)lua_newuserdata(L, (1+NumBreakCodes)*sizeof(struct FarKey));
 		// get virtualkeys table from the registry; push it on top
 		lua_pushstring(L, FAR_VIRTUALKEYS);
@@ -1870,16 +1876,9 @@ static int far_Menu(lua_State *L)
 		// push breakkeys table on top
 		lua_pushvalue(L, POS_BKEYS);        // vk=-2; bk=-1;
 
-		for(ind=0; ind < NumBreakCodes; ind++)
+		int ind_target = 0;
+		for (int ind=0; ind < NumBreakCodes; ind++)
 		{
-			DWORD mod = 0;
-			const char* s;
-			char* vk;  // virtual key
-			WORD VirtualKeyCode;
-
-			BreakKeys[ind].VirtualKeyCode = 0xFF; // preset to invalid value !=0, since 0 marks end-of-array for Far.
-			BreakKeys[ind].ControlKeyState = LEFT_CTRL_PRESSED|LEFT_ALT_PRESSED|SHIFT_PRESSED;
-
 			// get next break key (optional modifier plus virtual key)
 			lua_pushinteger(L,ind+1);       // vk=-3; bk=-2;
 			lua_gettable(L,-2);             // vk=-3; bk=-2; bki=-1;
@@ -1897,8 +1896,9 @@ static int far_Menu(lua_State *L)
 				if (pd->FSF->FarNameToInputRecord((const wchar_t*)lua_touserdata(L,-1), &Rec)
 					&& Rec.EventType == KEY_EVENT)
 				{
-					BreakKeys[ind].VirtualKeyCode = Rec.Event.KeyEvent.wVirtualKeyCode;
-					BreakKeys[ind].ControlKeyState = Rec.Event.KeyEvent.dwControlKeyState;
+					BreakKeys[ind_target].VirtualKeyCode = Rec.Event.KeyEvent.wVirtualKeyCode;
+					BreakKeys[ind_target].ControlKeyState = Rec.Event.KeyEvent.dwControlKeyState;
+					ind_target++;
 					lua_pop(L, 2);
 					continue; // success
 				}
@@ -1908,13 +1908,15 @@ static int far_Menu(lua_State *L)
 			}
 
 			// separate modifier and virtual key strings
-			s = lua_tostring(L,-1);
+			const char* s = lua_tostring(L,-1);
 
+			char buf[32];
+			DWORD mod = 0;
 			if (strlen(s) >= sizeof(buf)) { lua_pop(L,2); continue; }
 
 			strcpy(buf, s);
 			_strupr(buf);
-			vk = strchr(buf, '+');  // virtual key
+			char* vk = strchr(buf, '+');  // virtual key
 
 			if (vk)
 			{
@@ -1935,16 +1937,17 @@ static int far_Menu(lua_State *L)
 
 			// get virtual key and break key values
 			lua_rawget(L,-4);               // vk=-4; bk=-3;
-			VirtualKeyCode = (WORD)lua_tointeger(L,-1);
+			WORD VirtualKeyCode = (WORD)lua_tointeger(L,-1);
 			if (VirtualKeyCode)
 			{
-				BreakKeys[ind].VirtualKeyCode = VirtualKeyCode;
-				BreakKeys[ind].ControlKeyState = mod;
+				BreakKeys[ind_target].VirtualKeyCode = VirtualKeyCode;
+				BreakKeys[ind_target].ControlKeyState = mod;
+				ind_target++;
 			}
 			lua_pop(L,2);                   // vk=-2; bk=-1;
 		}
 
-		BreakKeys[ind].VirtualKeyCode = 0; // required by FAR API
+		BreakKeys[ind_target].VirtualKeyCode = 0; // required by FAR API
 		pBreakKeys = BreakKeys;
 		pBreakCode = &BreakCode;
 	}
@@ -2350,7 +2353,7 @@ static int SetPanelIntegerProperty(lua_State *L, int command)
 {
 	PSInfo *Info = GetPluginData(L)->Info;
 	HANDLE handle = OptHandle2(L);
-	int param1 = CAST(int, check_env_flag(L,3));
+	int param1 = (int) check_env_flag(L,3);
 	lua_pushboolean(L, Info->PanelControl(handle, command, param1, 0) != 0);
 	return 1;
 }
@@ -2557,9 +2560,9 @@ static int ChangePanelSelection(lua_State *L, intptr_t command)
 		Info->PanelControl(handle, command, itemindex, (void*)state);
 	else
 	{
-		intptr_t i, len = lua_objlen(L,3);
+		intptr_t len = lua_objlen(L,3);
 
-		for(i=1; i<=len; i++)
+		for(intptr_t i=1; i<=len; i++)
 		{
 			lua_pushinteger(L, i);
 			lua_gettable(L,3);
@@ -2652,10 +2655,9 @@ static int far_GetDirList(lua_State *L)
 
 	if (Info->GetDirList(Dir, &PanelItems, &ItemsNumber))
 	{
-		int i;
 		lua_createtable(L, (int)ItemsNumber, 0); // "PanelItems"
 
-		for(i=0; i < (int)ItemsNumber; i++)
+		for(int i=0; i < (int)ItemsNumber; i++)
 		{
 			PushPanelItem(L, PanelItems + i, 0);
 			lua_rawseti(L, -2, i+1);
@@ -3120,7 +3122,7 @@ static int DoSendDlgMessage (lua_State *L, intptr_t Msg, int delta)
 	lua_settop(L, pos4); //many cases below rely on top==pos4
 	HANDLE hDlg = CheckDialogHandle(L, 1);
 	if (delta == 0)
-		Msg = CAST(int, check_env_flag(L, 2));
+		Msg = (int) check_env_flag(L, 2);
 
 	// Param1
 	switch(Msg)
@@ -3131,6 +3133,7 @@ static int DoSendDlgMessage (lua_State *L, intptr_t Msg, int delta)
 			break;
 
 		case DM_ENABLEREDRAW:
+		case DM_SETINPUTNOTIFY:
 			Param1 = GetEnableFromLua(L,pos3);
 			break;
 
@@ -3147,7 +3150,6 @@ static int DoSendDlgMessage (lua_State *L, intptr_t Msg, int delta)
 		case DM_MOVEDIALOG:
 		case DM_REDRAW:
 		case DM_RESIZEDIALOG:
-		case DM_SETINPUTNOTIFY:
 		case DM_SHOWDIALOG:
 		case DM_USER:
 		// DN_*
@@ -3200,7 +3202,6 @@ static int DoSendDlgMessage (lua_State *L, intptr_t Msg, int delta)
 		case DM_SETMAXTEXTLENGTH:     // alias: DM_SETTEXTLENGTH
 		case DM_SETINPUTNOTIFY:
 		case DM_SHOWDIALOG:
-		case DM_SHOWITEM:
 		case DM_USER:
 		// DN_*
 		case DN_BTNCLICK:
@@ -3215,6 +3216,7 @@ static int DoSendDlgMessage (lua_State *L, intptr_t Msg, int delta)
 			break;
 
 		case DM_ENABLE:
+		case DM_SHOWITEM:
 			Param2 = (void*)GetEnableFromLua(L, pos4);
 			break;
 
@@ -3386,7 +3388,7 @@ static int DoSendDlgMessage (lua_State *L, intptr_t Msg, int delta)
 					while(*p && !iswspace(*p)) p++;
 				}
 				arr = (INPUT_RECORD*)lua_newuserdata(L, count * sizeof(INPUT_RECORD));
-				for(i=0,p=str; i<count; i++)
+				for(i=0, p=str; i<count; i++)
 				{
 					while(iswspace(*p)) p++;
 					q = p;
@@ -3797,11 +3799,10 @@ int PushDNParams (lua_State *L, intptr_t Msg, intptr_t Param1, void *Param2)
 		case DN_CTLCOLORDLGITEM:
 		case DN_CTLCOLORDLGLIST:
 		{
-			int i;
 			struct FarDialogItemColors* fdic = (struct FarDialogItemColors*) Param2;
 			lua_createtable(L, (int)fdic->ColorsCount, 1);
 			PutFlagsToTable(L, "Flags", fdic->Flags);
-			for(i=0; i < (int)fdic->ColorsCount; i++)
+			for(int i=0; i < (int)fdic->ColorsCount; i++)
 			{
 				PushFarColor(L, &fdic->Colors[i]);
 				lua_rawseti(L, -2, i+1);
@@ -3861,12 +3862,11 @@ intptr_t ProcessDNResult(lua_State *L, intptr_t Msg, void *Param2)
 			if ((ret = lua_istable(L,-1)) != 0)
 			{
 				struct FarDialogItemColors* fdic = (struct FarDialogItemColors*) Param2;
-				int i;
 				size_t len = lua_objlen(L, -1);
 
 				if (len > fdic->ColorsCount) len = fdic->ColorsCount;
 
-				for(i = 0; i < (int)len; i++)
+				for(int i = 0; i < (int)len; i++)
 				{
 					lua_rawgeti(L, -1, i+1);
 					GetFarColor(L, -1, &fdic->Colors[i]);
@@ -4787,7 +4787,7 @@ static int DoAdvControl (lua_State *L, int Command, int Delta)
 		lua_settop(L,pos3);  /* for proper calling GetOptIntFromTable and the like */
 
 	if (Delta == 0)
-		Command = CAST(int, check_env_flag(L, 1));
+		Command = (int) check_env_flag(L, 1);
 
 	switch(Command)
 	{
@@ -4805,7 +4805,7 @@ static int DoAdvControl (lua_State *L, int Command, int Delta)
 			break;
 
 		case ACTL_GETFARHWND:
-			lua_pushlightuserdata(L, CAST(void*, Info->AdvControl(PluginId, Command, 0, NULL)));
+			lua_pushlightuserdata(L, (void*) Info->AdvControl(PluginId, Command, 0, NULL));
 			return 1;
 
 		case ACTL_SETCURRENTWINDOW:
@@ -4827,7 +4827,7 @@ static int DoAdvControl (lua_State *L, int Command, int Delta)
 		case ACTL_GETCOLOR:
 		{
 			struct FarColor fc;
-			Param1 = luaL_checkinteger(L, pos2);
+			Param1 = check_env_flag(L, pos2);
 
 			if (Info->AdvControl(PluginId, Command, Param1, &fc))
 				PushFarColor(L, &fc);
@@ -4874,12 +4874,12 @@ static int DoAdvControl (lua_State *L, int Command, int Delta)
 
 		case ACTL_GETARRAYCOLOR:
 		{
-			intptr_t len = Info->AdvControl(PluginId, Command, 0, NULL), i;
+			intptr_t len = Info->AdvControl(PluginId, Command, 0, NULL);
 			struct FarColor *arr = (struct FarColor*) lua_newuserdata(L, len*sizeof(struct FarColor));
 			Info->AdvControl(PluginId, Command, len, arr);
 			lua_createtable(L, (int)len, 0);
 
-			for(i=0; i < len; i++)
+			for(intptr_t i=0; i < len; i++)
 			{
 				PushFarColor(L, &arr[i]);
 				lua_rawseti(L, -2, (int)i+1);
@@ -4929,12 +4929,12 @@ static int DoAdvControl (lua_State *L, int Command, int Delta)
 				case WTYPE_DIALOG:
 				case WTYPE_VMENU:
 				case WTYPE_COMBOBOX:
-					NewDialogData(L, Info, CAST(HANDLE, wi.Id), FALSE);
+					NewDialogData(L, Info, (HANDLE)wi.Id, FALSE);
 					lua_setfield(L, -2, "Id");
 					break;
 
 				default:
-					PutIntToTable(L, "Id", CAST(int, wi.Id));
+					PutIntToTable(L, "Id", (int)wi.Id);
 					break;
 			}
 
@@ -5388,7 +5388,7 @@ static int far_CreateFileFilter(lua_State *L)
 {
 	PSInfo *Info = GetPluginData(L)->Info;
 	HANDLE hHandle = (luaL_checkinteger(L,1) % 2) ? PANEL_ACTIVE:PANEL_PASSIVE;
-	int filterType = CAST(int, check_env_flag(L,2));
+	int filterType = (int) check_env_flag(L,2);
 	HANDLE* pOutHandle = (HANDLE*)lua_newuserdata(L, sizeof(HANDLE));
 
 	if (Info->FileFilterControl(hHandle, FFCTL_CREATEFILEFILTER, filterType, pOutHandle))
@@ -5467,11 +5467,11 @@ static int filefilter_IsFileInFilter(lua_State *L)
 static int plugin_load(lua_State *L, enum FAR_PLUGINS_CONTROL_COMMANDS command)
 {
 	PSInfo *Info = GetPluginData(L)->Info;
-	int param1 = CAST(int, check_env_flag(L, 1));
+	int param1 = (int) check_env_flag(L, 1);
 	void *param2 = check_utf8_string(L, 2, NULL);
 	intptr_t result = Info->PluginsControl(INVALID_HANDLE_VALUE, command, param1, param2);
 
-	if (result) PushPluginHandle(L, CAST(HANDLE, result));
+	if (result) PushPluginHandle(L, (HANDLE)result);
 	else lua_pushnil(L);
 
 	return 1;
@@ -5491,7 +5491,7 @@ static int far_UnloadPlugin(lua_State *L)
 static int far_FindPlugin(lua_State *L)
 {
 	PSInfo *Info = GetPluginData(L)->Info;
-	int param1 = CAST(int, check_env_flag(L, 1));
+	int param1 = (int) check_env_flag(L, 1);
 	void *param2 = NULL;
 
 	if (param1 == PFM_MODULENAME)
@@ -5499,7 +5499,7 @@ static int far_FindPlugin(lua_State *L)
 	else if (param1 == PFM_GUID)
 	{
 		size_t len;
-		param2 = CAST(void*, luaL_checklstring(L, 2, &len));
+		param2 = (void*) luaL_checklstring(L, 2, &len);
 
 		if (len < sizeof(GUID)) param2 = NULL;
 	}
@@ -5510,7 +5510,7 @@ static int far_FindPlugin(lua_State *L)
 
 		if (handle)
 		{
-			PushPluginHandle(L, CAST(HANDLE, handle));
+			PushPluginHandle(L, (HANDLE)handle);
 			return 1;
 		}
 	}
@@ -5529,7 +5529,7 @@ static void PutPluginMenuItemToTable(lua_State *L, const char* field, const stru
 
 		for (int i=0; i < (int) mi->Count; i++)
 		{
-			lua_pushlstring(L, CAST(const char*, mi->Guids + i), sizeof(GUID));
+			lua_pushlstring(L, (const char*)(mi->Guids + i), sizeof(GUID));
 			lua_rawseti(L, -3, i+1);
 			push_utf8_string(L, mi->Strings[i], -1);
 			lua_rawseti(L, -2, i+1);
@@ -5607,11 +5607,10 @@ static int far_GetPlugins(lua_State *L)
 
 	if (count > 0)
 	{
-		int i;
 		HANDLE *handles = lua_newuserdata(L, count*sizeof(HANDLE));
 		count = (int)Info->PluginsControl(INVALID_HANDLE_VALUE, PCTL_GETPLUGINS, count, handles);
 
-		for(i=0; i<count; i++)
+		for(int i=0; i<count; i++)
 		{
 			PushPluginHandle(L, handles[i]);
 			lua_rawseti(L, -3, i+1);
@@ -5886,10 +5885,10 @@ static int far_CreateSettings(lua_State *L)
 			return 1;
 		}
 
-		ParamId = IsFarSettings? &FarGuid : CAST(const GUID*, strId);
+		ParamId = IsFarSettings? &FarGuid : (const GUID*)strId;
 	}
 
-	int location = CAST(int, OptFlags(L, 2, PSL_ROAMING));
+	int location = (int) OptFlags(L, 2, PSL_ROAMING);
 	struct FarSettingsCreate fsc = { sizeof(fsc) };
 	fsc.Guid = *ParamId;
 
@@ -6576,6 +6575,7 @@ static int luaopen_far(lua_State *L)
 	NewVirtualKeyTable(L, FALSE);
 	lua_setfield(L, LUA_REGISTRYINDEX, FAR_VIRTUALKEYS);
 	luaL_register(L, "far", far_funcs);
+	PutStrToTable (L, "Flavor", "far3");
 
 	luaopen_far_host(L);
 	lua_setfield(L, -2, "Host");
@@ -6855,9 +6855,7 @@ int LF_DoFile(lua_State *L, const wchar_t *fname, int argc, wchar_t* argv[])
 
 	if ((status = LF_LoadFile(L, fname)) == 0)
 	{
-		int i;
-
-		for(i=0; i < argc; i++)
+		for(int i=0; i < argc; i++)
 			push_utf8_string(L, argv[i], -1);
 
 		status = lua_pcall(L, argc, 0, 0);

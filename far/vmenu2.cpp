@@ -408,11 +408,6 @@ void VMenu2::SetMenuFlags(DWORD Flags)
 	SendMessage(DM_SETDLGITEMSHORT, 0, &fdi);
 }
 
-void VMenu2::SetFixedColumns(std::vector<vmenu_fixed_column_t>&& FixedColumns, const segment ItemTextSegment)
-{
-	ListBox().SetFixedColumns(std::move(FixedColumns), ItemTextSegment);
-}
-
 void VMenu2::EnableAutoHighlight(bool Reverse)
 {
 	SetMenuFlags(VMENU_AUTOHIGHLIGHT | (Reverse? VMENU_REVERSEHIGHLIGHT : VMENU_NONE));
@@ -451,7 +446,7 @@ int VMenu2::AddItem(const menu_item_ex& NewItem, int PosAdd)
 
 	auto& Item = at(PosAdd);
 	Item.AccelKey=NewItem.AccelKey;
-	Item.Annotations = NewItem.Annotations;
+	Item.Annotation = NewItem.Annotation;
 
 	Resize();
 	return n;

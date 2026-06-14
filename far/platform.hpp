@@ -267,6 +267,7 @@ namespace os
 		[[nodiscard]] string Win32ErrorStr() const;
 		[[nodiscard]] string NtErrorStr() const;
 
+		[[nodiscard]] string to_string_base() const;
 		[[nodiscard]] string to_string() const;
 	};
 
@@ -301,9 +302,6 @@ namespace os
 #else
 	bool IsWow64Process();
 #endif
-
-	[[nodiscard]]
-	DWORD GetAppPathsRedirectionFlag();
 
 	[[nodiscard]]
 	bool GetDefaultPrinter(string& Printer);
@@ -411,6 +409,9 @@ namespace os
 
 			[[nodiscard]]
 			explicit(false) operator raw_function_pointer() const { return std::bit_cast<raw_function_pointer>(get_pointer(true)); }
+
+			[[nodiscard]]
+			raw_function_pointer value() const { return std::bit_cast<raw_function_pointer>(get_pointer(false)); }
 		};
 	}
 
