@@ -240,9 +240,10 @@ LINK_OBJS = \
 
 TEST_OBJS = "$(INTDIR)\api_test_c.testobj" "$(INTDIR)\api_test_c++.testobj"
 
-ADDINCLUDE=/I $(BOOTSTRAPDIR).. /I ..\..\libgit2-1.8.0\include
+ADDINCLUDE=/I $(BOOTSTRAPDIR).. /I ..\..\libgit2-2.0.0\include
 
 CPPFLAGS = $(CPPFLAGS) $(ADDINCLUDE) /D "FAR_USE_INTERNALS" /D "_wassert=far_assert"
+CPPFLAGS = $(CPPFLAGS) /D "GIT_STATIC"
 RFLAGS = $(RFLAGS) $(ADDINCLUDE)
 
 !if ("$(ENABLE_TESTS)" == "1")

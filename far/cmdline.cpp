@@ -1,4 +1,4 @@
-﻿/*
+/*
 cmdline.cpp
 
 Командная строка
@@ -618,7 +618,7 @@ void CommandLine::PrepareGitPrompt()
 	git_reference* head = nullptr;
 	git_reference* upstream = nullptr;
 	git_status_options opts;
-	git_status_list* status;
+	git_status* status;
 	char mbBuf[MAX_PATH];
 	wchar_t wsBuf[MAX_PATH];
 	string promptPostfix;
@@ -678,16 +678,16 @@ void CommandLine::PrepareGitPrompt()
 			promptPostfix.append(L"ERR");
 
 		// Get number of files changed
-		git_status_init_options(&opts, GIT_STATUS_OPTIONS_VERSION);
+		git_status_options_init(&opts, GIT_STATUS_OPTIONS_VERSION);
 		opts.show = GIT_STATUS_SHOW_INDEX_AND_WORKDIR;
-		opts.flags = GIT_STATUS_OPT_INCLUDE_UNTRACKED |
-			GIT_STATUS_OPT_RENAMES_HEAD_TO_INDEX;
+		opts.flags = GIT_STATUS_INCLUDE_UNTRACKED;
+		opts.renames = GIT_STATUS_RENAMES_HEAD_TO_INDEX;
 
-		error = git_status_list_new(&status, repo, &opts);
+		error = git_status_workdir(&status, repo, &opts);
 
 		if (0 == error)
 		{
-			size_t nChanged = git_status_list_entrycount(status);
+			size_t nChanged = git_status_entrycount(status);
 			if (nChanged > 0)
 			{
 				color = F_YELLOW; // show in yellow if local changes exist
@@ -698,7 +698,7 @@ void CommandLine::PrepareGitPrompt()
 
 		promptPostfix.append(L")");
 
-		git_status_list_free(status);
+		git_status_free(status);
 
 		m_GitCtxCache.CacheRepository(repo, promptPostfix, color);
 	}
