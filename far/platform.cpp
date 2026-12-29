@@ -38,7 +38,6 @@ THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include "platform.hpp"
 
 // Internal:
-#include "imports.hpp"
 #include "pathmix.hpp"
 #include "string_utils.hpp"
 #include "exception.hpp"
@@ -47,6 +46,7 @@ THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 // Platform:
 #include "platform.fs.hpp"
+#include "platform.imports.hpp"
 #include "platform.memory.hpp"
 #include "platform.reg.hpp"
 #include "platform.version.hpp"
@@ -65,6 +65,28 @@ namespace os
 {
 	namespace detail
 	{
+		UNICODE_STRING make_readonly_unicode_string(string_view const Str)
+		{
+			const auto Size = static_cast<USHORT>(Str.size() * sizeof(wchar_t));
+
+			return
+			{
+				Size,
+				Size,
+				const_cast<wchar_t*>(Str.data())
+			};
+		}
+
+		string_view make_string_view(UNICODE_STRING const Str)
+		{
+			return { Str.Buffer, Str.Length / sizeof(wchar_t) };
+		}
+
+		bool is_buffer_too_small(NTSTATUS const Status)
+		{
+			return any_of(Status, STATUS_INFO_LENGTH_MISMATCH, STATUS_BUFFER_OVERFLOW, STATUS_BUFFER_TOO_SMALL);
+		}
+
 		static bool ApiDynamicStringReceiverImpl(
 			string& Destination,
 			function_ref<size_t(std::span<wchar_t> WritableBuffer)> const Callable,
@@ -123,7 +145,7 @@ namespace os
 			switch (WaitForSingleObject(Handle, Timeout? *Timeout / 1ms : INFINITE))
 			{
 			case WAIT_ABANDONED:
-				LOGWARNING(L"WaitForSingleObject(): WAIT_ABANDONED for handle {}"sv, Handle);
+				LOGWARNING(L"WaitForSingleObject({}): WAIT_ABANDONED"sv, Handle);
 				[[fallthrough]];
 			case WAIT_OBJECT_0:
 				return true;
@@ -132,7 +154,7 @@ namespace os
 				return false;
 
 			case WAIT_FAILED:
-				throw far_fatal_exception(far::format(L"WaitForSingleobject failed: {}"sv, last_error()));
+				throw far_fatal_exception(far::format(L"WaitForSingleobject({})"sv, Handle));
 
 			default:
 				std::unreachable();
@@ -156,12 +178,12 @@ namespace os
 			if (in_closed_range<size_t>(WAIT_ABANDONED, Result, WAIT_ABANDONED + Handles.size() - 1))
 			{
 				const auto HandleIndex = Result - WAIT_ABANDONED;
-				LOGWARNING(L"WaitForMultipleObjects(): WAIT_ABANDONED for handle {} ({}/{})"sv, Handles[HandleIndex], HandleIndex, Handles.size());
+				LOGWARNING(L"WaitForMultipleObjects({}): WAIT_ABANDONED ({}/{})"sv, Handles[HandleIndex], HandleIndex, Handles.size());
 				return HandleIndex;
 			}
 
 			if (Result == WAIT_FAILED)
-				throw far_fatal_exception(far::format(L"WaitForMultipleObjects failed: {}"sv, last_error()));
+				throw far_fatal_exception(far::format(L"WaitForMultipleObjects({})"sv, Handles.size()));
 
 			std::unreachable();
 		}
@@ -209,7 +231,7 @@ namespace os
 
 		void nt_handle_closer::operator()(HANDLE Handle) const noexcept
 		{
-			if (const auto Status = imports.NtClose(Handle); !NT_SUCCESS(Status))
+			if (const auto Status = os::imports.NtClose(Handle); !NT_SUCCESS(Status))
 				LOGERROR(L"NtClose(): {}"sv, Status);
 		}
 
@@ -338,7 +360,7 @@ static string format_error_impl(unsigned const ErrorCode, bool const Nt)
 		(Nt? GetModuleHandle(L"ntdll.dll") : nullptr),
 		ErrorCode,
 		0,
-		std::bit_cast<wchar_t*>(&ptr_setter(Buffer)),
+		std::bit_cast<wchar_t*>(&std::out_ptr(Buffer)),
 		0,
 		nullptr);
 
@@ -521,6 +543,10 @@ string GetPrivateProfileString(string_view const AppName, string_view const KeyN
 		return Size == Buffer.size() - 1? Buffer.size() * 2 : Size;
 	}))
 		return {};
+
+	// If the system is in UTF-8 mode it's either already good or broken beyond repair
+	if (encoding::codepage::is_system_utf8())
+		return Value;
 
 	// GetPrivateProfileStringW doesn't work with UTF-8 and interprets it as ANSI.
 	// We try to re-convert if possible.
@@ -1046,7 +1072,7 @@ namespace rtdl
 			}
 
 			if (!*m_module && Mandatory)
-				throw far_fatal_exception(far::format(L"Error loading {}: {}"sv, m_name, last_error()));
+				throw far_fatal_exception(far::format(L"Error loading {}"sv, m_name));
 
 			return m_module->get();
 		}
@@ -1075,7 +1101,7 @@ namespace rtdl
 			if (const auto Pointer = *m_Pointer; Pointer || !Mandatory)
 				return Pointer;
 
-			throw far_fatal_exception(far::format(L"{}!{} is missing: {}"sv, m_Module->name(), encoding::ascii::get_chars(m_Name), last_error()));
+			throw far_fatal_exception(far::format(L"{}!{} is missing"sv, m_Module->name(), encoding::ascii::get_chars(m_Name)));
 		}
 	}
 

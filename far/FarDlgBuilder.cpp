@@ -48,7 +48,6 @@ THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 // Common:
 #include "common/from_string.hpp"
-#include "common/view/zip.hpp"
 
 // External:
 #include "format.hpp"
@@ -358,9 +357,8 @@ static intptr_t ItemWidth(const DialogItemEx& Item)
 
 constexpr size_t SupportedSize = 128;
 
-DialogBuilder::DialogBuilder(lng_string const Title, const string_view HelpTopic, Dialog::dialog_handler handler):
-	m_HelpTopic(HelpTopic),
-	m_handler(std::move(handler))
+DialogBuilder::DialogBuilder(lng_string const Title, const string_view HelpTopic):
+	m_HelpTopic(HelpTopic)
 {
 	m_DialogItems.reserve(SupportedSize);
 	m_Bindings.reserve(SupportedSize);
@@ -558,12 +556,12 @@ DialogItemEx& DialogBuilder::AddConstEditField(const string& Value, int Width, F
 
 DialogItemEx& DialogBuilder::AddComboBox(int& Value, int Width, std::span<DialogBuilderListItem const> const Items, FARDIALOGITEMFLAGS Flags)
 {
-	return AddListControlImpl(DI_COMBOBOX, Value, Width, 0, Items, Flags | DIF_DROPDOWNLIST | DIF_LISTAUTOHIGHLIGHT);
+	return AddListControlImpl(DI_COMBOBOX, Value, Width, 0, Items, Flags | DIF_DROPDOWNLIST | DIF_LISTWRAPMODE | DIF_LISTAUTOHIGHLIGHT);
 }
 
 DialogItemEx& DialogBuilder::AddComboBox(IntOption& Value, int Width, std::span<DialogBuilderListItem const> const Items, FARDIALOGITEMFLAGS Flags)
 {
-	return AddListControlImpl(DI_COMBOBOX, Value, Width, 0, Items, Flags | DIF_DROPDOWNLIST | DIF_LISTAUTOHIGHLIGHT);
+	return AddListControlImpl(DI_COMBOBOX, Value, Width, 0, Items, Flags | DIF_DROPDOWNLIST | DIF_LISTWRAPMODE | DIF_LISTAUTOHIGHLIGHT);
 }
 
 DialogItemEx& DialogBuilder::AddListBox(int& Value, int Width, int Height, std::span<DialogBuilderListItem const> const Items, FARDIALOGITEMFLAGS Flags)
@@ -807,6 +805,11 @@ void DialogBuilder::AddSeparator(lng_string const Text)
 	Separator.Y1 = Separator.Y2 = m_NextY++;
 }
 
+void DialogBuilder::SetHandler(Dialog::dialog_handler Handler)
+{
+	m_handler = std::move(Handler);
+}
+
 intptr_t DialogBuilder::ShowDialogEx()
 {
 	UpdateBorderSize();
@@ -937,7 +940,7 @@ DialogItemBinding& DialogBuilder::FindBinding(DialogItemEx const& Item) const
 void DialogBuilder::SaveValues()
 {
 	int RadioGroupIndex = 0;
-	for (const auto& [Item, Binding]: zip(m_DialogItems, m_Bindings))
+	for (const auto& [Item, Binding]: std::views::zip(m_DialogItems, m_Bindings))
 	{
 		if (Item.Flags & DIF_GROUP)
 			RadioGroupIndex = 0;

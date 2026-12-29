@@ -840,11 +840,14 @@ int Panel::SetPluginCommand(int Command,int Param1,void* Param2)
 			{
 				m_CurFile=static_cast<int>(Info->CurrentItem);
 				m_CurTopFile=static_cast<int>(Info->TopPanelItem);
+				Global->WindowManager->RefreshWindow();
 			}
-
-			// $ 12.05.2001 DJ перерисовываемся только в том случае, если мы - текущее окно
-			if (Parent()->IsTopWindow())
-				Redraw();
+			else
+			{
+				// $ 12.05.2001 DJ перерисовываемся только в том случае, если мы - текущее окно
+				if (Parent()->IsTopWindow())
+					Redraw();
+			}
 
 			Result=TRUE;
 			break;
@@ -1071,8 +1074,13 @@ bool Panel::ExecFolder(string_view const Folder, const UUID& PluginUuid, const s
 	if (ProcessPluginEvent(FE_CLOSE, nullptr))
 		return false;
 
+	if (SrcPanel->GetType() != panel_type::FILE_PANEL)
+		SrcPanel = Parent()->ChangePanel(SrcPanel, panel_type::FILE_PANEL, TRUE, TRUE);
+
 	if (!SrcPanel->SetCurDir(Folder, true, true, Silent))
 		return false;
+
+	SrcPanel->Show();
 
 	if (CheckFullScreen!=SrcPanel->IsFullScreen())
 		Parent()->GetAnotherPanel(SrcPanel)->Show();

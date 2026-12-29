@@ -79,7 +79,6 @@ THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include "common/scope_exit.hpp"
 #include "common/uuid.hpp"
 #include "common/view/enumerate.hpp"
-#include "common/view/zip.hpp"
 
 // External:
 #include "format.hpp"
@@ -571,7 +570,7 @@ static void ConvertPanelModeToUnicode(const oldfar::PanelMode& Mode, PanelMode& 
 
 static void ConvertPanelModesToUnicode(std::span<const oldfar::PanelMode> const Modes, std::span<PanelMode> const UnicodeModes)
 {
-	for (const auto& [m, u]: zip(Modes, UnicodeModes))
+	for (const auto& [m, u]: std::views::zip(Modes, UnicodeModes))
 	{
 		ConvertPanelModeToUnicode(m, u);
 	}
@@ -685,7 +684,7 @@ static PluginPanelItem* ConvertAnsiPanelItemsToUnicode(std::span<const oldfar::P
 {
 	auto Result = std::make_unique<PluginPanelItem[]>(PanelItemA.size());
 	const std::span DstSpan(Result.get(), PanelItemA.size());
-	for(const auto& [Src, Dst]: zip(PanelItemA, DstSpan))
+	for(const auto& [Src, Dst]: std::views::zip(PanelItemA, DstSpan))
 	{
 		// Plugin can keep its own flags in the low word
 		Dst.Flags = extract_integer<WORD, 0>(Src.Flags);
@@ -780,7 +779,7 @@ static std::span<oldfar::PluginPanelItem> ConvertPanelItemsArrayToAnsi(std::span
 {
 	auto Result = std::make_unique<oldfar::PluginPanelItem[]>(Items.size());
 
-	for (const auto& [Item, AnsiItem]: zip(Items, std::span(Result.get(), Items.size())))
+	for (const auto& [Item, AnsiItem]: std::views::zip(Items, std::span(Result.get(), Items.size())))
 	{
 		ConvertPanelItemToAnsi(Item, AnsiItem);
 	}
@@ -903,7 +902,7 @@ static void AnsiVBufToUnicode(CHAR_INFO* VBufA, FAR_CHAR_INFO* VBuf, size_t Size
 	if (!VBuf || !VBufA)
 		return;
 
-	for (const auto& [Src, Dst]: zip(std::span(VBufA, Size), std::span(VBuf, Size)))
+	for (const auto& [Src, Dst]: std::views::zip(std::span(VBufA, Size), std::span(VBuf, Size)))
 	{
 		if (NoCvt)
 		{
@@ -1089,7 +1088,7 @@ static void AnsiDialogItemToUnicode(const oldfar::FarDialogItem &diA, FarDialogI
 		if (diA.ListItems && os::memory::is_pointer(diA.ListItems))
 		{
 			auto Items = std::make_unique<FarListItem[]>(diA.ListItems->ItemsNumber);
-			for (const auto& [Item, AnsiItem]: zip(std::span(Items.get(), diA.ListItems->ItemsNumber), std::span(diA.ListItems->Items, diA.ListItems->ItemsNumber)))
+			for (const auto& [Item, AnsiItem]: std::views::zip(std::span(Items.get(), diA.ListItems->ItemsNumber), std::span(diA.ListItems->Items, diA.ListItems->ItemsNumber)))
 			{
 				AnsiListItemToUnicode(AnsiItem, Item);
 			}
@@ -1414,23 +1413,20 @@ static uintptr_t GetEditorCodePageA()
 {
 	EditorInfo info{ sizeof(info) };
 	pluginapi::apiEditorControl(-1, ECTL_GETINFO, 0, &info);
-	auto CodePage = info.CodePage;
-	CPINFO cpi;
 
-	if (!GetCPInfo(static_cast<unsigned>(CodePage), &cpi) || cpi.MaxCharSize > 1)
-		CodePage = encoding::codepage::ansi();
-
-	return CodePage;
+	return GetCodePageMaxCharSize(info.CodePage) == 1?
+		info.CodePage :
+		encoding::codepage::real_ansi();
 }
 
 static int GetEditorCodePageFavA()
 {
 	const auto CodePage = GetEditorCodePageA();
 
-	if (encoding::codepage::oem() == CodePage)
+	if (CodePage == encoding::codepage::real_oem())
 		return 0;
 
-	if (encoding::codepage::ansi() == CodePage)
+	if (CodePage == encoding::codepage::real_ansi())
 		return 1;
 
 	auto result = -(static_cast<int>(CodePage) + 2);
@@ -1474,11 +1470,11 @@ static uintptr_t ConvertCharTableToCodePage(int Command)
 		switch (Command)
 		{
 		case 0:
-			nCP = encoding::codepage::oem();
+			nCP = encoding::codepage::real_oem();
 			break;
 
 		case 1:
-			nCP = encoding::codepage::ansi();
+			nCP = encoding::codepage::real_ansi();
 			break;
 
 		default:
@@ -2303,7 +2299,7 @@ static int WINAPI FarMenuFnA(intptr_t PluginNumber, int X, int Y, int MaxHeight,
 				OLDFAR_TO_FAR_MAP(MIF_HIDDEN),
 			};
 
-			for (const auto& [Item, AnsiItem]: zip(mi, std::span(std::bit_cast<const oldfar::FarMenuItemEx*>(Items), ItemsNumber)))
+			for (const auto& [Item, AnsiItem]: std::views::zip(mi, std::span(std::bit_cast<const oldfar::FarMenuItemEx*>(Items), ItemsNumber)))
 			{
 				Item.Flags = MIF_NONE;
 				FirstFlagsToSecond(AnsiItem.Flags, Item.Flags, ItemFlagsMap);
@@ -2319,7 +2315,7 @@ static int WINAPI FarMenuFnA(intptr_t PluginNumber, int X, int Y, int MaxHeight,
 		}
 		else
 		{
-			for (const auto& [Item, AnsiItem]: zip(mi, std::span(Items, ItemsNumber)))
+			for (const auto& [Item, AnsiItem]: std::views::zip(mi, std::span(Items, ItemsNumber)))
 			{
 				Item.Flags = 0;
 
@@ -2648,7 +2644,7 @@ static intptr_t WINAPI FarSendDlgMessageA(HANDLE hDlg, int OldMsg, int Param1, v
 
 				std::vector<INPUT_RECORD> Keys(Param1);
 
-				for (const auto& [Key, AnsiKey]: zip(Keys, std::span(static_cast<const DWORD*>(Param2), Param1)))
+				for (const auto& [Key, AnsiKey]: std::views::zip(Keys, std::span(static_cast<const DWORD*>(Param2), Param1)))
 				{
 					KeyToInputRecord(OldKeyToKey(AnsiKey), &Key);
 				}
@@ -2813,7 +2809,7 @@ static intptr_t WINAPI FarSendDlgMessageA(HANDLE hDlg, int OldMsg, int Param1, v
 					if (newlist.ItemsNumber)
 					{
 						Items.resize(newlist.ItemsNumber);
-						for (const auto& [Item, AnsiItem] : zip(Items, std::span(oldlist->Items, oldlist->ItemsNumber)))
+						for (const auto& [Item, AnsiItem]: std::views::zip(Items, std::span(oldlist->Items, oldlist->ItemsNumber)))
 						{
 							AnsiListItemToUnicode(AnsiItem, Item);
 						}
@@ -3023,7 +3019,7 @@ static intptr_t WINAPI FarSendDlgMessageA(HANDLE hDlg, int OldMsg, int Param1, v
 					if (newlist.ItemsNumber)
 					{
 						auto Items = std::make_unique<FarListItem[]>(newlist.ItemsNumber);
-						for (const auto& [Item, AnsiItem]: zip(std::span(Items.get(), newlist.ItemsNumber), std::span(oldlist->Items, oldlist->ItemsNumber)))
+						for (const auto& [Item, AnsiItem]: std::views::zip(std::span(Items.get(), newlist.ItemsNumber), std::span(oldlist->Items, oldlist->ItemsNumber)))
 						{
 							AnsiListItemToUnicode(AnsiItem, Item);
 						}
@@ -3136,7 +3132,7 @@ static int WINAPI FarDialogExA(intptr_t PluginNumber, int X1, int Y1, int X2, in
 		std::vector<oldfar::FarDialogItem> diA(ItemsSpan.size());
 
 		// to save DIF_SETCOLOR state
-		for (const auto& [a, w]: zip(diA, ItemsSpan))
+		for (const auto& [a, w]: std::views::zip(diA, ItemsSpan))
 		{
 			a.Flags = w.Flags;
 		}
@@ -3144,7 +3140,7 @@ static int WINAPI FarDialogExA(intptr_t PluginNumber, int X1, int Y1, int X2, in
 		std::vector<FarDialogItem> di(ItemsSpan.size());
 		std::vector<FarList> l(di.size());
 
-		for (const auto& i: zip(ItemsSpan, di, l))
+		for (const auto& i: std::views::zip(ItemsSpan, di, l))
 		{
 			std::apply(AnsiDialogItemToUnicode, i);
 		}
@@ -3562,7 +3558,7 @@ static int GetDirListGeneric(oldfar::PluginPanelItem*& PanelItems, int& ItemsSiz
 		auto AnsiItems = std::make_unique<oldfar::PluginPanelItem[]>(Size + 1);
 		AnsiItems[0].Reserved[0] = Size;
 
-		for (const auto& [Item, AnsiItem]: zip(std::span(Items, Size), std::span(AnsiItems.get() + 1, Size)))
+		for (const auto& [Item, AnsiItem]: std::views::zip(std::span(Items, Size), std::span(AnsiItems.get() + 1, Size)))
 		{
 			ConvertPanelItemToAnsi(Item, AnsiItem, PathOffset);
 		}
@@ -4065,8 +4061,8 @@ static int WINAPI FarEditorControlA(oldfar::EDITOR_CONTROL_COMMANDS OldCommand, 
 				const auto ect = static_cast<const oldfar::EditorConvertText*>(Param);
 				const auto CodePage = GetEditorCodePageA();
 				MultiByteRecode(
-					OldCommand == oldfar::ECTL_OEMTOEDITOR? encoding::codepage::oem() : CodePage,
-					OldCommand == oldfar::ECTL_OEMTOEDITOR? CodePage : encoding::codepage::oem(),
+					OldCommand == oldfar::ECTL_OEMTOEDITOR? encoding::codepage::real_oem() : CodePage,
+					OldCommand == oldfar::ECTL_OEMTOEDITOR? CodePage : encoding::codepage::real_oem(),
 					{ ect->Text, static_cast<size_t>(ect->TextLength) });
 				return TRUE;
 			}
@@ -4196,10 +4192,10 @@ static int WINAPI FarEditorControlA(oldfar::EDITOR_CONTROL_COMMANDS OldCommand, 
 							switch (oldsp->iParam)
 							{
 								case 1:
-									newsp.iParam = encoding::codepage::oem();
+									newsp.iParam = encoding::codepage::real_oem();
 									break;
 								case 2:
-									newsp.iParam = encoding::codepage::ansi();
+									newsp.iParam = encoding::codepage::real_ansi();
 									break;
 								default:
 									newsp.iParam=oldsp->iParam;
@@ -4456,7 +4452,7 @@ static int WINAPI FarViewerControlA(int Command, void* Param) noexcept
 				viA->TabSize = viW.TabSize;
 				viA->CurMode.UseDecodeTable = 0;
 				viA->CurMode.TableNum       = 0;
-				viA->CurMode.AnsiMode       = viW.CurMode.CodePage == encoding::codepage::ansi();
+				viA->CurMode.AnsiMode       = viW.CurMode.CodePage == encoding::codepage::real_ansi();
 				viA->CurMode.Unicode        = IsUtf16CodePage(viW.CurMode.CodePage);
 				viA->CurMode.Wrap           = (viW.CurMode.Flags&VMF_WRAP)?1:0;
 				viA->CurMode.WordWrap       = (viW.CurMode.Flags&VMF_WORDWRAP)?1:0;
@@ -4585,8 +4581,8 @@ static int WINAPI FarCharTableA(int Command, char *Buffer, int BufferSize) noexc
 			inplace::upper({ us.get(), std::size(TableSet.DecodeTable) });
 			(void)encoding::get_bytes(nCP, { us.get(), std::size(TableSet.DecodeTable) }, { std::bit_cast<char*>(&TableSet.UpperTable), std::size(TableSet.DecodeTable) });
 
-			MultiByteRecode(nCP, encoding::codepage::oem(), { std::bit_cast<char*>(&TableSet.DecodeTable), std::size(TableSet.DecodeTable) });
-			MultiByteRecode(encoding::codepage::oem(), nCP, { std::bit_cast<char*>(&TableSet.EncodeTable), std::size(TableSet.EncodeTable) });
+			MultiByteRecode(nCP, encoding::codepage::real_oem(), { std::bit_cast<char*>(&TableSet.DecodeTable), std::size(TableSet.DecodeTable) });
+			MultiByteRecode(encoding::codepage::real_oem(), nCP, { std::bit_cast<char*>(&TableSet.EncodeTable), std::size(TableSet.EncodeTable) });
 			return Command;
 		}
 		return -1;
@@ -4698,7 +4694,7 @@ static void* TranslateResult(void* hResult)
 
 static void UpdatePluginPanelItemFlags(const oldfar::PluginPanelItem* From, PluginPanelItem* To, size_t Size)
 {
-	for (const auto& [AnsiItem, Item]: zip(std::span(From, Size), std::span(To, Size)))
+	for (const auto& [AnsiItem, Item]: std::views::zip(std::span(From, Size), std::span(To, Size)))
 	{
 		FirstFlagsToSecond(AnsiItem.Flags, Item.Flags, PluginPanelItemFlagsMap);
 	}

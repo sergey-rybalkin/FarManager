@@ -7,10 +7,9 @@
 #include "lf_string.h"
 #include "lf_bit64.h"
 #include "lf_service.h"
+#include "lf_flags.h"
 
 extern HANDLE Open_Luamacro(lua_State *L, const struct OpenInfo *Info);
-
-void PackMacroValues(lua_State* L, size_t Count, const struct FarMacroValue* Values); // forward declaration
 
 // "Collector" is a Lua table referenced from the Plugin Object table by name.
 // Collector contains an array of lightuserdata which are pointers to malloc'ed
@@ -812,18 +811,6 @@ void PushFarMacroValue(lua_State* L, const struct FarMacroValue* val)
 	}
 }
 
-void PackMacroValues(lua_State* L, size_t Count, const struct FarMacroValue* Values)
-{
-	lua_createtable(L, (int)Count, 1);
-	for(size_t i=0; i < Count; i++)
-	{
-		PushFarMacroValue(L, Values + i);
-		lua_rawseti(L, -2, (int)i+1);
-	}
-	lua_pushinteger(L, Count);
-	lua_setfield(L, -2, "n");
-}
-
 static void WINAPI FillFarMacroCall_Callback (void *CallbackData, struct FarMacroValue *Values, size_t Count)
 {
 	struct FarMacroCall *fmc = (struct FarMacroCall*)CallbackData;
@@ -1270,7 +1257,7 @@ void LF_ExitFAR(lua_State* L, const struct ExitInfo *Info)
 	if (hQueue)
 	{
 		DeleteLuaStateTimerQueue(L);
-		DeleteTimerQueueEx(hQueue, NULL);
+		DeleteTimerQueueEx(hQueue, INVALID_HANDLE_VALUE);
 	}
 }
 
@@ -1531,7 +1518,11 @@ intptr_t LF_ProcessSynchroEvent(lua_State* L, const struct ProcessSynchroEventIn
 
 			if (sd.type & SYNCHRO_TIMER_UNREF)
 			{
-				luaL_unref(L, LUA_REGISTRYINDEX, sd.timerData->tabRef);
+				if (sd.timerData->tabRef != LUA_NOREF)
+				{
+					luaL_unref(L, LUA_REGISTRYINDEX, sd.timerData->tabRef);
+					sd.timerData->tabRef = LUA_NOREF;
+				}
 			}
 		}
 		else if (sd.type == SYNCHRO_COMMON)

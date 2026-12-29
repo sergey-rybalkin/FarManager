@@ -52,11 +52,9 @@ THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include "pathmix.hpp"
 #include "strmix.hpp"
 #include "network.hpp"
-#include "fileowner.hpp"
 #include "wakeful.hpp"
 #include "uuids.far.dialogs.hpp"
 #include "plugins.hpp"
-#include "imports.hpp"
 #include "lang.hpp"
 #include "locale.hpp"
 #include "string_utils.hpp"
@@ -72,9 +70,9 @@ THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include "platform.hpp"
 #include "platform.env.hpp"
 #include "platform.fs.hpp"
+#include "platform.imports.hpp"
 
 // Common:
-#include "common/view/zip.hpp"
 
 // External:
 #include "format.hpp"
@@ -222,16 +220,32 @@ TimeMap[]
 	{SA_EDIT_XDATE, SA_EDIT_XTIME, &os::fs::find_data::ChangeTime     },
 };
 
-static int label_to_time_map_index(int Id)
+static int control_to_time_map_index(int Id)
 {
 	static_assert(std::size(TimeMap) == 4);
 
 	switch (Id)
 	{
-	case SA_TEXT_LASTWRITE:    return 0;
-	case SA_TEXT_CREATION:     return 1;
-	case SA_TEXT_LASTACCESS:   return 2;
-	case SA_TEXT_CHANGE:       return 3;
+	case SA_TEXT_LASTWRITE:
+	case SA_EDIT_WDATE:
+	case SA_EDIT_WTIME:
+		return 0;
+
+	case SA_TEXT_CREATION:
+	case SA_EDIT_CDATE:
+	case SA_EDIT_CTIME:
+		return 1;
+
+	case SA_TEXT_LASTACCESS:
+	case SA_EDIT_ADATE:
+	case SA_EDIT_ATIME:
+		return 2;
+
+	case SA_TEXT_CHANGE:
+	case SA_EDIT_XDATE:
+	case SA_EDIT_XTIME:
+		return 3;
+
 	default:
 		std::unreachable();
 	}
@@ -330,9 +344,10 @@ static std::optional<os::chrono::time_point> construct_time_from_utc(
 	return {};
 }
 
-static void set_date_or_time(Dialog* const Dlg, int const Id, string const& Value, bool const MakeUnchanged)
+static void set_date_or_time(Dialog* const Dlg, int const Id, string_view const Value, bool const MakeUnchanged)
 {
-	Dlg->SendMessage(DM_SETTEXTPTR, Id, UNSAFE_CSTR(Value));
+	set_dialog_item_text(Dlg, Id, Value);
+
 	if (MakeUnchanged)
 		Dlg->SendMessage(DM_EDITUNCHANGEDFLAG, Id, ToPtr(MakeUnchanged));
 }
@@ -356,19 +371,7 @@ static void set_dates_and_times(Dialog* const Dlg, const time_map& TimeMapEntry,
 
 static void AdvancedAttributesDialog(SetAttrDlgParam& DlgParam)
 {
-	DialogBuilder Builder(lng::MSetAttrTitle, {}, [](Dialog* Dlg, intptr_t Msg, intptr_t Param1, void* Param2) -> intptr_t
-	{
-		switch (Msg)
-		{
-		case DN_BTNCLICK:
-			// only remove or keep, not set
-			if (Param1 == SA_CHECKBOX_REPARSEPOINT && std::bit_cast<intptr_t>(Param2) == BSTATE_CHECKED)
-				return false;
-
-			break;
-		}
-		return Dlg->DefProc(Msg, Param1, Param2);
-	});
+	DialogBuilder Builder(lng::MSetAttrTitle);
 
 	int SavedState[advanced_attributes_count];
 	const auto Flag = DlgParam.Plugin? DIF_DISABLE : DIF_NONE;
@@ -382,6 +385,20 @@ static void AdvancedAttributesDialog(SetAttrDlgParam& DlgParam)
 	}
 
 	Builder.AddOKCancel();
+
+	Builder.SetHandler([](Dialog* const Dlg, intptr_t const Msg, intptr_t const Param1, void* const Param2) -> intptr_t
+	{
+		switch (Msg)
+		{
+		case DN_BTNCLICK:
+			// only remove or keep, not set
+			if (Param1 == SA_CHECKBOX_REPARSEPOINT && std::bit_cast<intptr_t>(Param2) == BSTATE_CHECKED)
+				return false;
+
+			break;
+		}
+		return Dlg->DefProc(Msg, Param1, Param2);
+	});
 
 	if (!Builder.ShowDialog())
 		return;
@@ -431,7 +448,7 @@ static intptr_t SetAttrDlgProc(Dialog* Dlg,intptr_t Msg,intptr_t Param1,void* Pa
 
 			const auto ToUTC = static_cast<FARCHECKEDSTATE>(std::bit_cast<intptr_t>(Param2)) == BSTATE_CHECKED;
 
-			for (const auto& [i, State]: zip(TimeMap, DlgParam.Times))
+			for (const auto& [i, State]: std::views::zip(TimeMap, DlgParam.Times))
 			{
 				const auto set_original = [&]
 				{
@@ -454,9 +471,9 @@ static intptr_t SetAttrDlgProc(Dialog* Dlg,intptr_t Msg,intptr_t Param1,void* Pa
 					set_original(); // Not touched, we can use initial UTC strings
 				else
 				{
-					string_view const
-						Date = std::bit_cast<const wchar_t*>(Dlg->SendMessage(DM_GETCONSTTEXTPTR, i.DateId, {})),
-						Time = std::bit_cast<const wchar_t*>(Dlg->SendMessage(DM_GETCONSTTEXTPTR, i.TimeId, {}));
+					const auto
+						Date = get_dialog_item_text(Dlg, i.DateId),
+						Time = get_dialog_item_text(Dlg, i.TimeId);
 
 					const auto Result = (ToUTC? construct_time_from_localtime : construct_time_from_utc)(State.InitialValue, Date, Time);
 
@@ -512,7 +529,7 @@ static intptr_t SetAttrDlgProc(Dialog* Dlg,intptr_t Msg,intptr_t Param1,void* Pa
 
 			if (DlgParam.DialogMode == MODE_FOLDER)
 			{
-				for (const auto& [i, State]: zip(TimeMap, DlgParam.Times))
+				for (const auto& [i, State]: std::views::zip(TimeMap, DlgParam.Times))
 				{
 					const auto process = [&](int const Id, auto& Component)
 					{
@@ -530,7 +547,7 @@ static intptr_t SetAttrDlgProc(Dialog* Dlg,intptr_t Msg,intptr_t Param1,void* Pa
 
 			if (!DlgParam.Owner.ChangedManually)
 			{
-				Dlg->SendMessage(DM_SETTEXTPTR, SA_EDIT_OWNER, SubfoldersState == BSTATE_UNCHECKED? UNSAFE_CSTR(DlgParam.Owner.InitialValue) : nullptr);
+				set_dialog_item_text(Dlg, SA_EDIT_OWNER, SubfoldersState == BSTATE_UNCHECKED? DlgParam.Owner.InitialValue : L""s);
 				DlgParam.Owner.ChangedManually = false;
 			}
 		}
@@ -539,7 +556,7 @@ static intptr_t SetAttrDlgProc(Dialog* Dlg,intptr_t Msg,intptr_t Param1,void* Pa
 		{
 			SCOPED_ACTION(Dialog::suppress_redraw)(Dlg);
 
-			for (const auto& [i, State]: zip(TimeMap, DlgParam.Times))
+			for (const auto& [i, State]: std::views::zip(TimeMap, DlgParam.Times))
 			{
 				const auto process = [&](int const Id, auto& Component)
 				{
@@ -575,20 +592,54 @@ static intptr_t SetAttrDlgProc(Dialog* Dlg,intptr_t Msg,intptr_t Param1,void* Pa
 
 	//BUGBUG: DefDlgProc вызывается дважды, второй раз Param1 может быть другим.
 	case DN_CONTROLINPUT:
+		switch (Param1)
 		{
-			if (Param1 != SA_TEXT_LASTWRITE && Param1 != SA_TEXT_CREATION && Param1 != SA_TEXT_LASTACCESS && Param1 != SA_TEXT_CHANGE)
-				break;
+		case SA_TEXT_LASTWRITE:
+		case SA_TEXT_CREATION:
+		case SA_TEXT_LASTACCESS:
+		case SA_TEXT_CHANGE:
+			if (const auto& Record = *static_cast<INPUT_RECORD const*>(Param2); Record.EventType == MOUSE_EVENT)
+			{
+				SCOPED_ACTION(Dialog::suppress_redraw)(Dlg);
 
-			const auto& Record = *static_cast<INPUT_RECORD const*>(Param2);
-			if (Record.EventType != MOUSE_EVENT)
-				break;
+				if (Record.Event.MouseEvent.dwEventFlags == DOUBLE_CLICK)
+					set_dates_and_times(Dlg, TimeMap[control_to_time_map_index(Param1)], os::chrono::nt_clock::now());
+				else
+					Dlg->SendMessage(DM_SETFOCUS, Param1 + 1, nullptr);
+			}
+			break;
 
-			SCOPED_ACTION(Dialog::suppress_redraw)(Dlg);
+		case SA_EDIT_WDATE:
+		case SA_EDIT_WTIME:
+		case SA_EDIT_CDATE:
+		case SA_EDIT_CTIME:
+		case SA_EDIT_ADATE:
+		case SA_EDIT_ATIME:
+		case SA_EDIT_XDATE:
+		case SA_EDIT_XTIME:
+			if (const auto& Record = *static_cast<INPUT_RECORD const*>(Param2); Record.EventType == KEY_EVENT && Record.Event.KeyEvent.bKeyDown && Record.Event.KeyEvent.uChar.UnicodeChar == L'*')
+			{
+				if (FarDialogItem Item; !Dlg->SendMessage(DM_GETDLGITEMSHORT, Param1, &Item) || Item.Flags & DIF_READONLY)
+					break;
 
-			if (Record.Event.MouseEvent.dwEventFlags == DOUBLE_CLICK)
-				set_dates_and_times(Dlg, TimeMap[label_to_time_map_index(Param1)], os::chrono::nt_clock::now());
-			else
-				Dlg->SendMessage(DM_SETFOCUS, Param1 + 1, nullptr);
+				const auto& SelectedEntry = TimeMap[control_to_time_map_index(Param1)];
+
+				const auto
+					Date = get_dialog_item_text(Dlg, SelectedEntry.DateId),
+					Time = get_dialog_item_text(Dlg, SelectedEntry.TimeId);
+
+				SCOPED_ACTION(Dialog::suppress_redraw)(Dlg);
+
+				for (const auto& i: TimeMap)
+				{
+					if (&i == &SelectedEntry)
+						continue;
+
+					set_date_or_time(Dlg, i.DateId, Date, false);
+					set_date_or_time(Dlg, i.TimeId, Time, false);
+				}
+			}
+			break;
 		}
 		break;
 
@@ -604,7 +655,7 @@ static intptr_t SetAttrDlgProc(Dialog* Dlg,intptr_t Msg,intptr_t Param1,void* Pa
 					FarListInfo li{ sizeof(li) };
 					Dlg->SendMessage(DM_LISTINFO, Param1, &li);
 					const auto m = Param1 == SA_COMBO_HARDLINK ? lng::MSetAttrHardLinks : lng::MSetAttrDfsTargets;
-					Dlg->SendMessage(DM_SETTEXTPTR, Param1, UNSAFE_CSTR(concat(msg(m), L" ("sv, str(li.ItemsNumber), L')')));
+					set_dialog_item_text(Dlg, Param1, concat(msg(m), L" ("sv, str(li.ItemsNumber), L')'));
 				}
 				break;
 
@@ -616,14 +667,14 @@ static intptr_t SetAttrDlgProc(Dialog* Dlg,intptr_t Msg,intptr_t Param1,void* Pa
 			case SA_EDIT_CDATE:
 			case SA_EDIT_ADATE:
 			case SA_EDIT_XDATE:
-				DlgParam.Times[label_to_time_map_index(Param1 - 1)].Date.ChangedManually = true;
+				DlgParam.Times[control_to_time_map_index(Param1)].Date.ChangedManually = true;
 				break;
 
 			case SA_EDIT_WTIME:
 			case SA_EDIT_CTIME:
 			case SA_EDIT_ATIME:
 			case SA_EDIT_XTIME:
-				DlgParam.Times[label_to_time_map_index(Param1 - 2)].Time.ChangedManually = true;
+				DlgParam.Times[control_to_time_map_index(Param1)].Time.ChangedManually = true;
 				break;
 			}
 		}
@@ -637,7 +688,7 @@ static intptr_t SetAttrDlgProc(Dialog* Dlg,intptr_t Msg,intptr_t Param1,void* Pa
 			if (locale.date_format() != date_type::ymd)
 				break;
 
-			if (std::bit_cast<const wchar_t*>(Dlg->SendMessage(DM_GETCONSTTEXTPTR, Param1, nullptr))[0] != L' ')
+			if (!get_dialog_item_text(Dlg, Param1).starts_with(L' '))
 				break;
 
 			SCOPED_ACTION(Dialog::suppress_redraw)(Dlg);
@@ -692,15 +743,18 @@ public:
 
 	void update(string_view const Msg) const
 	{
-		m_Dialog->SendMessage(DM_SETTEXTPTR, items::pr_message, UNSAFE_CSTR(null_terminated(Msg)));
+		set_dialog_item_text(m_Dialog.get(), items::pr_message, Msg);
 	}
 };
 
-struct state
+namespace
 {
-	string const& Owner;
-	os::fs::find_data const& FindData;
-};
+	struct state
+	{
+		string const& Owner;
+		os::fs::find_data const& FindData;
+	};
+}
 
 static bool process_single_file(
 	const string& Computer,
@@ -743,7 +797,7 @@ static bool process_single_file(
 
 	{
 		os::chrono::time_point Times[4]{};
-		for (const auto& [i, Time]: zip(TimeMap, Times))
+		for (const auto& [i, Time]: std::views::zip(TimeMap, Times))
 		{
 			const auto OriginalTime = std::invoke(i.Accessor, Current.FindData);
 			if (const auto Result = (IsUTC? construct_time_from_utc : construct_time_from_localtime)(OriginalTime, DateTimeAccessor(i.DateId), DateTimeAccessor(i.TimeId)); Result && *Result != OriginalTime)
@@ -752,10 +806,10 @@ static bool process_single_file(
 
 		ESetFileTime(
 			Name,
-			Times[label_to_time_map_index(SA_TEXT_LASTWRITE)],
-			Times[label_to_time_map_index(SA_TEXT_CREATION)],
-			Times[label_to_time_map_index(SA_TEXT_LASTACCESS)],
-			Times[label_to_time_map_index(SA_TEXT_CHANGE)],
+			Times[control_to_time_map_index(SA_TEXT_LASTWRITE)],
+			Times[control_to_time_map_index(SA_TEXT_CREATION)],
+			Times[control_to_time_map_index(SA_TEXT_LASTACCESS)],
+			Times[control_to_time_map_index(SA_TEXT_CHANGE)],
 			SkipErrors
 		);
 	}
@@ -806,10 +860,10 @@ static bool ShellSetFileAttributesImpl(Panel* SrcPanel, const string* Object)
 		{ DI_DOUBLEBOX, {{ 3,      1     }, {DlgX-4,  DlgY-2}}, DIF_NONE, msg(lng::MSetAttrTitle), },
 		{ DI_TEXT,      {{-1,      2     }, {0,       2     }}, DIF_NONE, msg(lng::MSetAttrFor), },
 		{ DI_TEXT,      {{5,       3     }, {DlgX-6,  3     }}, DIF_CENTERTEXT | DIF_SHOWAMPERSAND, },
-		{ DI_COMBOBOX,  {{5,       3     }, {DlgX-6,  3     }}, DIF_SHOWAMPERSAND | DIF_DROPDOWNLIST | DIF_LISTWRAPMODE | DIF_HIDDEN, },
+		{ DI_COMBOBOX,  {{5,       3     }, {DlgX-6,  3     }}, DIF_DROPDOWNLIST | DIF_LISTWRAPMODE | DIF_HIDDEN, },
 		{ DI_TEXT,      {{5,       3     }, {17,      3     }}, DIF_HIDDEN, },
 		{ DI_EDIT,      {{18,      3     }, {DlgX-6,  3     }}, DIF_HIDDEN | DIF_EDITPATH, },
-		{ DI_COMBOBOX,  {{18,      3     }, {DlgX-6,  3     }}, DIF_SHOWAMPERSAND | DIF_DROPDOWNLIST | DIF_LISTWRAPMODE | DIF_HIDDEN, },
+		{ DI_COMBOBOX,  {{18,      3     }, {DlgX-6,  3     }}, DIF_DROPDOWNLIST | DIF_LISTWRAPMODE | DIF_HIDDEN, },
 		{ DI_TEXT,      {{5,       3     }, {17,      3     }}, DIF_HIDDEN, msg(lng::MSetAttrDiskDevice), },
 		{ DI_EDIT,      {{18,      3     }, {DlgX-6,  3     }}, DIF_HIDDEN | DIF_READONLY, },
 		{ DI_TEXT,      {{-1,      4     }, {0,       4     }}, DIF_SEPARATOR, },
@@ -829,7 +883,7 @@ static bool ShellSetFileAttributesImpl(Panel* SrcPanel, const string* Object)
 		{ DI_TEXT,      {{C2,      TB+0  }, {0,       TB+0  }}, DIF_NONE, msg(lng::MSetAttrDate), },
 		{ DI_TEXT,      {{DlgX-33, TB+0  }, {0,       TB+0  }}, DIF_NONE, },
 		{ DI_TEXT,      {{DlgX-21, TB+0  }, {0,       TB+0  }}, DIF_NONE, },
-        { DI_CHECKBOX,  {{DlgX-12, TB+0  }, {DlgX-6,  TB+0  }}, DIF_NONE, L"UTC"sv, },
+        { DI_CHECKBOX,  {{DlgX-12, TB+0  }, {DlgX-6,  TB+0  }}, DIF_NONE, msg(lng::MSetAttrTimeUTC), },
 		{ DI_TEXT,      {{C2,      TB+1  }, {0,       TB+1  }}, DIF_NONE, msg(lng::MSetAttrWrite), },
 		{ DI_FIXEDIT,   {{DlgX-33, TB+1  }, {DlgX-23, TB+1  }}, DIF_MASKEDIT, },
 		{ DI_FIXEDIT,   {{DlgX-21, TB+1  }, {DlgX-6,  TB+1  }}, DIF_MASKEDIT, },
@@ -1021,12 +1075,12 @@ static bool ShellSetFileAttributesImpl(Panel* SrcPanel, const string* Object)
 
 			if (SingleSelFindData.Attributes != INVALID_FILE_ATTRIBUTES)
 			{
-				for (const auto& [i, State]: zip(AttributeMap, DlgParam.Attributes))
+				for (const auto& [i, State]: std::views::zip(AttributeMap, DlgParam.Attributes))
 				{
 					State.InitialValue = (SingleSelFindData.Attributes & i.Attribute) ? BSTATE_CHECKED : BSTATE_UNCHECKED;
 				}
 
-				for (const auto& [i, State]: zip(TimeMap, DlgParam.Times))
+				for (const auto& [i, State]: std::views::zip(TimeMap, DlgParam.Times))
 				{
 					State.InitialValue = std::invoke(i.Accessor, SingleSelFindData);
 					std::tie(State.Date.InitialValue, State.Time.InitialValue) = setattr_time_point_to_localtime_string(State.InitialValue);
@@ -1122,11 +1176,11 @@ static bool ShellSetFileAttributesImpl(Panel* SrcPanel, const string* Object)
 
 								auto get_dfs_info = [&](const auto& Callable)
 								{
-									return Callable(UNSAFE_CSTR(path), {}, {}, 3, edit_as<BYTE**>(&ptr_setter(DfsInfo))) == NERR_Success;
+									return Callable(UNSAFE_CSTR(path), {}, {}, 3, edit_as<BYTE**>(&std::out_ptr(DfsInfo))) == NERR_Success;
 								};
 
 								// Client first - it should be faster, and we want to see the activity flag, which is a client thing
-								if (get_dfs_info(imports.NetDfsGetClientInfo) || get_dfs_info(imports.NetDfsGetInfo))
+								if (get_dfs_info(os::imports.NetDfsGetClientInfo) || get_dfs_info(os::imports.NetDfsGetInfo))
 								{
 									KnownReparseTag = true;
 
@@ -1134,7 +1188,7 @@ static bool ShellSetFileAttributesImpl(Panel* SrcPanel, const string* Object)
 									ListItems.resize(DfsStorages.size());
 									Links.resize(DfsStorages.size());
 
-									for (const auto& [Link, Item, Storage]: zip(Links, ListItems, DfsStorages))
+									for (const auto& [Link, Item, Storage]: std::views::zip(Links, ListItems, DfsStorages))
 									{
 										Link = concat(L"\\\\"sv, Storage.ServerName, path::separator, Storage.ShareName);
 										Item.Text = Link.c_str();
@@ -1260,7 +1314,7 @@ static bool ShellSetFileAttributesImpl(Panel* SrcPanel, const string* Object)
 					ConvertNameToFull(SingleSelFileName)
 				);
 
-				GetFileOwner(ComputerName, SingleSelFileName, DlgParam.Owner.InitialValue);
+				(void)os::fs::get_file_owner(SingleSelFileName, ComputerName, DlgParam.Owner.InitialValue);
 			}
 		}
 		else
@@ -1293,7 +1347,7 @@ static bool ShellSetFileAttributesImpl(Panel* SrcPanel, const string* Object)
 					EnableSubfolders();
 				}
 
-				for (const auto& [Attr, State] : zip(AttributeMap, DlgParam.Attributes))
+				for (const auto& [Attr, State] : std::views::zip(AttributeMap, DlgParam.Attributes))
 				{
 					if (PanelItem.Attributes & Attr.Attribute)
 					{
@@ -1304,19 +1358,19 @@ static bool ShellSetFileAttributesImpl(Panel* SrcPanel, const string* Object)
 				if(CheckOwner)
 				{
 					string strCurOwner;
-					GetFileOwner(ComputerName, PanelItem.FileName, strCurOwner);
-					if(DlgParam.Owner.InitialValue.empty())
+					const auto OwnerRead = os::fs::get_file_owner(PanelItem.FileName, ComputerName, strCurOwner);
+					if (OwnerRead && DlgParam.Owner.InitialValue.empty())
 					{
 						DlgParam.Owner.InitialValue = strCurOwner;
 					}
-					else if(DlgParam.Owner.InitialValue != strCurOwner)
+					else if (!OwnerRead || DlgParam.Owner.InitialValue != strCurOwner)
 					{
 						DlgParam.Owner.InitialValue.clear();
 						CheckOwner=false;
 					}
 				}
 
-				for (const auto& [t, State, DestTime, SkipCheckTime]: zip(TimeMap, DlgParam.Times, Times, SkipCheckTimes))
+				for (const auto& [t, State, DestTime, SkipCheckTime]: std::views::zip(TimeMap, DlgParam.Times, Times, SkipCheckTimes))
 				{
 					if (SkipCheckTime)
 						continue;
@@ -1349,7 +1403,7 @@ static bool ShellSetFileAttributesImpl(Panel* SrcPanel, const string* Object)
 						BSTATE_UNCHECKED;
 			}
 
-			for (const auto& [i, State, Time]: zip(TimeMap, DlgParam.Times, Times))
+			for (const auto& [i, State, Time]: std::views::zip(TimeMap, DlgParam.Times, Times))
 			{
 				if (!Time)
 					continue;
@@ -1423,7 +1477,7 @@ static bool ShellSetFileAttributesImpl(Panel* SrcPanel, const string* Object)
 
 				os::fs::attributes SetAttr = 0, ClearAttr = 0;
 
-				for (const auto& [i, Attr]: zip(DlgParam.Attributes, AttributeMap))
+				for (const auto& [i, Attr]: std::views::zip(DlgParam.Attributes, AttributeMap))
 				{
 					switch (i.CurrentValue)
 					{

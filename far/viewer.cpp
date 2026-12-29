@@ -587,11 +587,11 @@ bool Viewer::isBinaryFile(uintptr_t cp) // very approximate: looks for '\0' in f
 
 	if (IsUtf16CodePage(cp))
 	{
-		return contains(std::span(std::bit_cast<const wchar_t*>(&Buffer), BytesRead / sizeof(wchar_t)), L'\0');
+		return std::ranges::contains(std::span(std::bit_cast<const wchar_t*>(&Buffer), BytesRead / sizeof(wchar_t)), L'\0');
 	}
 	else
 	{
-		return contains(std::span(Buffer, BytesRead), '\0');
+		return std::ranges::contains(std::span(Buffer, BytesRead), '\0');
 	}
 }
 
@@ -622,6 +622,7 @@ bool Viewer::CheckChanged()
 
 	const auto Shrunk = NewViewFindData.FileSize < ViewFindData.FileSize;
 	ViewFindData = NewViewFindData;
+	FileSize = static_cast<long long>(ViewFindData.FileSize);
 
 	if (Shrunk) // do not reset caches if file just enlarged [make sense on Win7, doesn't matter on XP]
 	{
@@ -733,7 +734,7 @@ void Viewer::ShowPage(int nMode)
 
 			if (static_cast<long long>(i.Data.size()) > LeftPos)
 			{
-				Text(fit_to_left(i.Data.substr(LeftPos), ScrollbarAdjustedWidth));
+				Text(pad_right(i.Data.substr(LeftPos), ScrollbarAdjustedWidth), ScrollbarAdjustedWidth);
 			}
 			else
 			{
@@ -839,6 +840,7 @@ int Viewer::GetModeDependentLineSize() const
 	return m_DisplayMode == VMT_HEX? m_HexModeBytesPerLine : ScrollbarAdjustedWidth * get_char_size(m_Codepage);
 }
 
+// BUGBUG this is completely broken for full width, need to rework
 int Viewer::txt_dump(std::string_view const Str, size_t ClientWidth, string& OutStr, wchar_t ZeroChar, int tail) const
 {
 	OutStr.clear();
@@ -911,7 +913,8 @@ int Viewer::txt_dump(std::string_view const Str, size_t ClientWidth, string& Out
 	}
 
 	OutStr.resize(ClientWidth, L' ');
-	std::ranges::replace(OutStr, L'\0', ZeroChar);
+	if (ZeroChar)
+		std::ranges::replace(OutStr, L'\0', ZeroChar);
 
 	return tail;
 }
@@ -954,7 +957,7 @@ void Viewer::ShowDump()
 
 		tail = txt_dump({ line.data(), BytesRead }, ScrollbarAdjustedWidth, OutStr, ZeroChar(), tail);
 
-		Text(fit_to_left(OutStr, ObjWidth()));
+		Text(pad_right(OutStr, ObjWidth()), ObjWidth());
 		if ( SelectSize > 0 && bpos < SelectPos+SelectSize && bpos+mb > SelectPos )
 		{
 			const int bsel = SelectPos > bpos? static_cast<int>(SelectPos - bpos) / CharSize : 0;
@@ -1074,7 +1077,7 @@ void Viewer::ShowHex()
 
 		if (static_cast<int>(OutStr.size()) > HexLeftPos)
 		{
-			Text(fit_to_left(OutStr.substr(HexLeftPos), ObjWidth()));
+			Text(pad_right(OutStr.substr(HexLeftPos), ObjWidth()), ObjWidth());
 		}
 		else
 		{
@@ -1143,7 +1146,7 @@ void Viewer::SetStatusMode(int Mode)
 
 static bool is_word_div(const wchar_t ch, const string& word_div)
 {
-	return !ch || std::iswspace(ch) || contains(word_div, ch);
+	return !ch || std::iswspace(ch) || word_div.contains(ch);
 }
 
 static string get_word_div()
@@ -1158,7 +1161,7 @@ static string get_word_div()
 void Viewer::ReadString(ViewerString *pString, int MaxSize, bool update_cache)
 {
 	const auto& WordDiv{ Global->Opt->strWordDiv.Get() };
-	auto CanWrapLineAt{ [&WordDiv](wchar_t ch) { return IsBlankOrEos(ch) || contains(WordDiv, ch); } };
+	auto CanWrapLineAt{ [&WordDiv](wchar_t ch) { return IsBlankOrEos(ch) || WordDiv.contains(ch); } };
 
 	AdjustWidth();
 
@@ -1724,11 +1727,11 @@ bool Viewer::process_key(const Manager::Key& Key)
 		}
 		case KEY_SHIFTF4:
 		{
-			const menu_item ModeListMenu[]
+			const menu_item_data ModeListMenu[]
 			{
-				{ msg(lng::MViewF4Text), 0 },
-				{ msg(lng::MViewF4), 0 },
-				{ msg(lng::MViewF4Dump), 0},
+				{ msg(lng::MViewF4Text), {} },
+				{ msg(lng::MViewF4), {} },
+				{ msg(lng::MViewF4Dump), {} },
 			};
 			int MenuResult;
 			{
@@ -4165,7 +4168,7 @@ uintptr_t Viewer::GetDefaultCodePage()
 {
 	const auto cp = encoding::codepage::normalise(Global->Opt->ViOpt.DefaultCodePage);
 	return cp == CP_DEFAULT || !is_code_page_supported_in_viewer(cp)?
-		encoding::codepage::ansi() :
+		encoding::codepage::ansi() : // NOT real_ansi. If the user set the whole system to UTF-8, he probably wants it by default everywhere, including the viewer.
 		cp;
 }
 

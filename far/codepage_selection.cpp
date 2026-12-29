@@ -43,7 +43,6 @@ THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include "lang.hpp"
 #include "log.hpp"
 #include "dialog.hpp"
-#include "imports.hpp"
 #include "interf.hpp"
 #include "config.hpp"
 #include "configdb.hpp"
@@ -55,6 +54,7 @@ THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include "keyboard.hpp"
 
 // Platform:
+#include "platform.imports.hpp"
 
 // Common:
 #include "common/enum_tokens.hpp"
@@ -345,31 +345,13 @@ void codepages::AddCodePages(DWORD codePages)
 			return concat(SystemName, L" - "sv, Info->Name);
 		};
 
-		const auto AnsiCp = encoding::codepage::ansi();
+		AddSeparator(msg(lng::MGetCodePageSystem));
 
-		bool SeparatorAdded = false;
-		const auto AddSeparatorIfNeeded = [&]
-		{
-			if (SeparatorAdded)
-				return;
+		const auto AnsiCp = encoding::codepage::real_ansi();
+		AddStandardCodePage(GetSystemCodepageName(AnsiCp, L"ANSI"sv), AnsiCp);
 
-			AddSeparator(msg(lng::MGetCodePageSystem));
-			SeparatorAdded = true;
-		};
-
-		// Windows 10-specific madness
-		if (AnsiCp != CP_UTF8)
-		{
-			AddSeparatorIfNeeded();
-			AddStandardCodePage(GetSystemCodepageName(AnsiCp, L"ANSI"sv), AnsiCp);
-		}
-
-		const auto OemCp = encoding::codepage::oem();
-		if (OemCp != AnsiCp && OemCp != CP_UTF8)
-		{
-			AddSeparatorIfNeeded();
-			AddStandardCodePage(GetSystemCodepageName(OemCp, L"OEM"sv), OemCp);
-		}
+		const auto OemCp = encoding::codepage::real_oem();
+		AddStandardCodePage(GetSystemCodepageName(OemCp, L"OEM"sv), OemCp);
 	}
 
 	// unicode codepages
@@ -452,7 +434,7 @@ void codepages::SetFavorite(bool State)
 			DeleteFavorite(codePage);
 
 		// Создаём новый элемент меню
-		menu_item_ex newItem{ CodePagesMenu->current().Name };
+		menu_item_ex newItem{ CodePagesMenu->current().get_name() };
 		newItem.SimpleUserData = codePage;
 		// Сохраняем позицию курсора
 		size_t position = CodePagesMenu->GetSelectPos();
@@ -601,7 +583,7 @@ intptr_t codepages::EditDialogProc(Dialog* Dlg, intptr_t Msg, intptr_t Param1, v
 
 			if (Param1 == EDITCP_OK)
 			{
-				strCodePageName = std::bit_cast<const wchar_t*>(Dlg->SendMessage(DM_GETCONSTTEXTPTR, EDITCP_EDIT, nullptr));
+				strCodePageName = get_dialog_item_text(Dlg, EDITCP_EDIT);
 			}
 			// Если имя кодовой страницы пустое, то считаем, что имя не задано
 			if (strCodePageName.empty())
@@ -632,11 +614,11 @@ void codepages::EditCodePageName()
 	const auto Position = CodePagesMenu->GetSelectPos();
 	if (IsPositionStandard(Position))
 		return;
-	string CodePageName = CodePagesMenu->at(Position).Name;
+	string_view CodePageName = CodePagesMenu->at(Position).get_name();
 	const auto BoxPosition = CodePageName.find(BoxSymbols[BS_V1]);
-	if (BoxPosition == string::npos)
+	if (BoxPosition == string_view::npos)
 		return;
-	CodePageName.erase(0, BoxPosition + 2);
+	CodePageName.remove_prefix(BoxPosition + 2);
 
 	auto EditDialog = MakeDialogItems<EDITCP_COUNT>(
 	{
@@ -769,7 +751,7 @@ size_t codepages::FillCodePagesList(Dialog* Dlg, size_t controlId, uintptr_t cod
 			{
 				FarListGetItem Item{ sizeof(Item), static_cast<intptr_t>(i) };
 				dialog->SendMessage(DM_LISTGETITEM, control, &Item);
-				dialog->SendMessage(DM_SETTEXTPTR, control, const_cast<wchar_t*>(Item.Item.Text));
+				set_dialog_item_text(dialog, control, Item.Item.Text);
 				FarListPos Pos{ sizeof(Pos), static_cast<intptr_t>(i), -1 };
 				dialog->SendMessage(DM_LISTSETCURPOS, control, &Pos);
 				break;
@@ -813,12 +795,12 @@ static string character_name(wchar_t const Character)
 {
 	string NtName, IcuName;
 
-	if (imports.GetUName)
+	if (os::imports.GetUName)
 	{
 		// GetUName should write up to 256 characters, we allocate 512 to be safe.
 		wchar_t Buffer[512];
 		Buffer[0] = {};
-		const auto Size = imports.GetUName(Character, Buffer);
+		const auto Size = os::imports.GetUName(Character, Buffer);
 		// 2k returns some magic numbers from 0 to 5, the character type or something.
 		// XP and newer return the string length.
 		if (const auto ActualSize = Size <= 5? std::wcslen(Buffer) : Size)
@@ -827,7 +809,7 @@ static string character_name(wchar_t const Character)
 			LOGWARNING(L"GetUName({}): {}"sv, Character, os::last_error());
 	}
 
-	if (imports.u_charName)
+	if (os::imports.u_charName)
 	{
 		char_ptr_n<512> Buffer(512);
 
@@ -836,7 +818,7 @@ static string character_name(wchar_t const Character)
 		for (;;)
 		{
 			int ErrorCode{};
-			const size_t Size = imports.u_charName(INT_MAX, U_UNICODE_CHAR_NAME, Buffer.data(), static_cast<int32_t>(Buffer.size()), &ErrorCode);
+			const size_t Size = os::imports.u_charName(INT_MAX, U_UNICODE_CHAR_NAME, Buffer.data(), static_cast<int32_t>(Buffer.size()), &ErrorCode);
 
 			if (Size > Buffer.size())
 			{
@@ -846,7 +828,7 @@ static string character_name(wchar_t const Character)
 
 			if (ErrorCode > 0)
 			{
-				const auto ErrorStr = imports.u_errorName(ErrorCode);
+				const auto ErrorStr = os::imports.u_errorName(ErrorCode);
 				LOGWARNING(L"u_charName({}): 0x{:08X} - {}"sv, Character, ErrorCode, ErrorStr? encoding::ascii::get_chars(ErrorStr) : L"Unknown error"sv);
 				break;
 			}
@@ -922,9 +904,9 @@ F8CP::F8CP(bool viewer):
 
 			uintptr_t cp;
 			if (equal_icase(i, L"ansi"sv) || equal_icase(i, L"acp"sv) || equal_icase(i, L"win"sv))
-				cp = encoding::codepage::ansi();
+				cp = encoding::codepage::real_ansi();
 			else if (equal_icase(i, L"oem"sv) || equal_icase(i, L"oemcp"sv) || equal_icase(i, L"dos"sv))
-				cp = encoding::codepage::oem();
+				cp = encoding::codepage::real_oem();
 			else if (equal_icase(i, L"utf8"sv) || equal_icase(i, L"utf-8"sv))
 				cp = CP_UTF8;
 			else if (equal_icase(i, L"default"sv))
@@ -944,8 +926,8 @@ F8CP::F8CP(bool viewer):
 	}
 	if (m_F8CpOrder.empty())
 	{
-		const uintptr_t acp = encoding::codepage::ansi();
-		const uintptr_t oemcp = encoding::codepage::oem();
+		const auto acp = encoding::codepage::real_ansi();
+		const auto oemcp = encoding::codepage::real_oem();
 
 		if (cps != L"-1"sv)
 			defcp = acp;
@@ -966,10 +948,10 @@ uintptr_t F8CP::NextCP(uintptr_t cp) const
 string F8CP::NextCPname(uintptr_t cp) const
 {
 	const auto next_cp = NextCP(cp);
-	if (next_cp == encoding::codepage::ansi())
+	if (next_cp == encoding::codepage::real_ansi())
 		return m_AcpName;
 
-	if (next_cp == encoding::codepage::oem())
+	if (next_cp == encoding::codepage::real_oem())
 		return m_OemName;
 
 	if (next_cp == CP_UTF8)

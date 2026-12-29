@@ -971,7 +971,7 @@ private:
 			"MarkCharSelectedCursorColor"sv,
 		};
 
-		if (contains(ColorKeys, Name))
+		if (std::ranges::contains(ColorKeys, Name))
 		{
 			SetAttribute(e, "type", "color"sv);
 			color_to_xml(Blob, e);
@@ -2700,7 +2700,10 @@ std::unique_ptr<T> config_provider::CreateWithFallback(string_view const Name)
 		if (m_Mode != mode::m_default)
 			std::wcerr << Msg << std::endl;
 		else
-			m_Problems.emplace_back(Msg);
+		{
+			for (const auto& i: enum_tokens(Msg, L"\n"sv))
+				m_Problems.emplace_back(i);
+		}
 	};
 
 	try

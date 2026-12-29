@@ -78,40 +78,14 @@ THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 // Common:
 #include "common/view/enumerate.hpp"
+#include "common/optional_bitset.hpp"
 
 // External:
 #include "format.hpp"
 
 //----------------------------------------------------------------------------
 
-enum class state
-{
-	unknown,
-	yes,
-	no
-};
-
-template<size_t N>
-class optional_bitset
-{
-public:
-	void assign(size_t const Bit, bool const Value)
-	{
-		m_Bits.set(Bit, Value);
-		m_Bits.set(N + Bit);
-	}
-
-	state check(size_t const Bit) const
-	{
-		if (!m_Bits[N + Bit])
-			return state::unknown;
-
-		return m_Bits[Bit] ? state::yes : state::no;
-	}
-
-private:
-	std::bitset<N * 2> m_Bits;
-};
+using state = optional_bitset_state;
 
 enum
 {
@@ -244,7 +218,7 @@ static void AddPluginItems(VMenu2 &ChDisk, int Pos, int DiskCount, bool SetSelec
 		if (Pos > DiskCount && !SetSelected && DiskCount + static_cast<int>(index) + 1 == Pos)
 		{
 			SetSelected = true;
-			MenuItem.SetSelect(true);
+			MenuItem.set_select(true);
 		}
 
 		ChDisk.AddItem(MenuItem);
@@ -740,7 +714,7 @@ static int ChangeDiskMenu(panel_ptr Owner, int Pos, bool FirstCall)
 				{
 					const auto DiskNumber = os::fs::drive::get_number(i.RootDirectory[L"\\\\?\\"sv.size()]);
 
-					ChDiskItem.SetSelect(static_cast<int>(DiskNumber) == Pos);
+					ChDiskItem.set_select(static_cast<int>(DiskNumber) == Pos);
 
 					if (!SetSelected)
 						SetSelected = (static_cast<int>(DiskNumber) == Pos);
@@ -750,7 +724,7 @@ static int ChangeDiskMenu(panel_ptr Owner, int Pos, bool FirstCall)
 			{
 				if (Pos < static_cast<int>(Items.size()))
 				{
-					ChDiskItem.SetSelect(MenuLine == Pos);
+					ChDiskItem.set_select(MenuLine == Pos);
 
 					if (!SetSelected)
 						SetSelected = (MenuLine == Pos);
@@ -788,7 +762,7 @@ static int ChangeDiskMenu(panel_ptr Owner, int Pos, bool FirstCall)
 			inplace::escape_ampersands(ItemName);
 			ItemName.insert(0, 1, L'&');
 
-			ChDiskItem.Name = std::move(ItemName);
+			ChDiskItem.set_name(std::move(ItemName));
 			ChDiskItem.ComplexUserData = item;
 			ChDisk->AddItem(ChDiskItem);
 
@@ -953,7 +927,7 @@ static int ChangeDiskMenu(panel_ptr Owner, int Pos, bool FirstCall)
 				{
 					[&](plugin_item const& item)
 					{
-						if (Global->CtrlObject->Plugins->SetHotKeyDialog(item.pPlugin, item.Uuid, hotkey_type::drive_menu, trim(string_view(ChDisk->at(SelPos).Name).substr(3))))
+						if (Global->CtrlObject->Plugins->SetHotKeyDialog(item.pPlugin, item.Uuid, hotkey_type::drive_menu, trim(string_view{ ChDisk->at(SelPos).get_name() }.substr(3))))
 							RetCode = SelPos;
 					},
 					[](disk_item const& item)

@@ -300,7 +300,7 @@ static size_t SkipInputToken(string_view const Str, subst_strings* const Strings
 
 static void MakeListFile(panel_ptr const& Panel, string& ListFileName, bool const ShortNames, string_view const Modifers)
 {
-	auto CodePage = encoding::codepage::oem();
+	auto CodePage = encoding::codepage::real_oem();
 	bool UseFullPaths{}, QuotePaths{}, UseForwardSlash{};
 
 	for (const auto& i: Modifers)
@@ -308,7 +308,7 @@ static void MakeListFile(panel_ptr const& Panel, string& ListFileName, bool cons
 		switch (i)
 		{
 		case L'A':
-			CodePage = encoding::codepage::ansi();
+			CodePage = encoding::codepage::real_ansi();
 			break;
 
 		case L'U':
@@ -384,7 +384,7 @@ static string_view ProcessMetasymbol(string_view const CurStr, subst_data& Subst
 {
 	const auto append_with_escape = [EscapeAmpersands = SubstData.EscapeAmpersands](string& Destination, string_view const Str)
 	{
-		append(Destination, EscapeAmpersands && contains(Str, L"&"sv)? escape_ampersands(Str) : Str);
+		append(Destination, EscapeAmpersands && Str.contains(L'&')? escape_ampersands(Str) : Str);
 	};
 
 	if (const auto Tail = tokens::skip(CurStr, tokens::passive_panel))

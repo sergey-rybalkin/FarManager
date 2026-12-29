@@ -964,7 +964,7 @@ bool CheckFileSizeStringFormat(string_view const FileSizeStr)
 	if (Iterator + 1 != FileSizeStr.cend())
 		return false;
 
-	return contains(L"BbKkMmGgTtPpEe"sv, *Iterator);
+	return L"BbKkMmGgTtPpEe"sv.contains(*Iterator);
 }
 
 unsigned long long ConvertFileSizeString(string_view const FileSizeStr)
@@ -1100,7 +1100,7 @@ namespace
 
 		const auto SpaceOrWordDiv = [&WordDiv](wchar_t Ch)
 		{
-			return std::iswspace(Ch) || contains(WordDiv, Ch);
+			return std::iswspace(Ch) || WordDiv.contains(Ch);
 		};
 
 		if (Offset && !SpaceOrWordDiv(Haystack[Offset - 1]))
@@ -1157,19 +1157,21 @@ namespace
 
 		while (re.SearchEx(Source, pos, Match))
 		{
-			pos = Match.Matches[0].start;
-			if (pos > Position)
+			const auto MatchStart = static_cast<intptr_t>(Match.Matches[0].start);
+			const auto MatchEnd = static_cast<intptr_t>(Match.Matches[0].end);
+
+			if (MatchStart > Position)
 				break;
 
 			if (options.WholeWords && !CanContainWholeWord(Source, Match.Matches[0].start, Match.Matches[0].end - Match.Matches[0].start, WordDiv))
 			{
-				++pos;
+				pos = MatchStart + 1;
 				continue;
 			}
 
 			found = true;
 			FoundMatch.Matches = std::move(Match.Matches);
-			++pos;
+			pos = (MatchEnd > MatchStart) ? MatchEnd : MatchStart + 1;
 		}
 
 		if (found)
@@ -1236,22 +1238,23 @@ bool SearchAndReplaceString(
 	auto Position = CurPos;
 	const auto HaystackSize = static_cast<int>(Haystack.size());
 
+	if (options.Regex)
+	{
+		if (options.Reverse)
+			Position = std::min(Position, HaystackSize);
+
+		if (Position < 0 || Position > HaystackSize)
+			return false;
+
+		return SearchStringRegex(Haystack, re, Match, Position, options, ReplaceStr, CurPos, SearchLength, WordDiv);
+	}
+
 	if (options.Reverse)
 	{
-		// MZK 2018-04-01 BUGBUG: regex reverse search: "^$" does not match empty string
 		Position = std::min(Position - 1, HaystackSize - 1);
 
 		if (Position < 0)
 			return false;
-	}
-
-	if (options.Regex)
-	{
-		// Empty Haystack is ok for regex search, e.g. ^$
-		if (Position > HaystackSize)
-			return false;
-
-		return SearchStringRegex(Haystack, re, Match, Position, options, ReplaceStr, CurPos, SearchLength, WordDiv);
 	}
 
 	if (Position >= HaystackSize)
@@ -1393,7 +1396,7 @@ string ExtractHexString(string_view const HexString)
 
 string ConvertHexString(string_view const From, uintptr_t Codepage, bool FromHex)
 {
-	const auto CompatibleCp = IsVirtualCodePage(Codepage)? encoding::codepage::ansi() : Codepage;
+	const auto CompatibleCp = IsVirtualCodePage(Codepage)? encoding::codepage::real_ansi() : Codepage;
 	if (FromHex)
 	{
 		const auto Blob = HexStringToBlob(ExtractHexString(From), 0);
@@ -1408,7 +1411,7 @@ string ConvertHexString(string_view const From, uintptr_t Codepage, bool FromHex
 
 string BytesToString(bytes_view const Bytes, uintptr_t const Codepage)
 {
-	return encoding::get_chars(IsVirtualCodePage(Codepage)? encoding::codepage::ansi() : Codepage, Bytes);
+	return encoding::get_chars(IsVirtualCodePage(Codepage)? encoding::codepage::real_ansi() : Codepage, Bytes);
 }
 
 string HexMask(size_t ByteCount)
@@ -1532,23 +1535,27 @@ TEST_CASE("QuoteSpaceOnly")
 	}
 }
 
+namespace test_units
+{
+	constexpr uint64_t
+		K = binary::K,
+		M = binary::M,
+		G = binary::G,
+		T = binary::T,
+		P = binary::P,
+		E = binary::E,
+
+		k = decimal::K,
+		m = decimal::M,
+		g = decimal::G,
+		t = decimal::T,
+		p = decimal::P,
+		e = decimal::E;
+}
 
 TEST_CASE("ConvertFileSizeString")
 {
-	constexpr uint64_t
-		Ki = binary::K,
-		Mi = binary::M,
-		Gi = binary::G,
-		Ti = binary::T,
-		Pi = binary::P,
-		Ei = binary::E,
-
-		K = decimal::K,
-		M = decimal::M,
-		G = decimal::G,
-		T = decimal::T,
-		P = decimal::P,
-		E = decimal::E;
+	using namespace test_units;
 
 	static const struct
 	{
@@ -1557,30 +1564,30 @@ TEST_CASE("ConvertFileSizeString")
 	}
 	Tests[]
 	{
-		{ {},           0      },
-		{ L"Beep"sv,    0      },
-		{ L"a32K"sv,    0      },
-		{ L"32K+"sv,    0      },
-		{ L"0"sv,       0      },
-		{ L"1"sv,       1      },
-		{ L"32K"sv,    32 * Ki },
-		{ L"32k"sv,    32 * K  },
-		{ L"640K"sv,  640 * Ki },
-		{ L"640k"sv,  640 * K  },
-		{ L"1M"sv,      1 * Mi },
-		{ L"1m"sv,      1 * M  },
-		{ L"345M"sv,  345 * Mi },
-		{ L"345m"sv,  345 * M  },
-		{ L"2G"sv,      2 * Gi },
-		{ L"2g"sv,      2 * G  },
-		{ L"3T"sv,      3 * Ti },
-		{ L"3t"sv,      3 * T  },
-		{ L"42P"sv,    42 * Pi },
-		{ L"42p"sv,    42 * P  },
-		{ L"1E"sv,      1 * Ei },
-		{ L"1e"sv,      1 * E  },
-		{ L"18E"sv,    18 * Ei },
-		{ L"18e"sv,    18 * E  },
+		{ {},           0     },
+		{ L"Beep"sv,    0     },
+		{ L"a32K"sv,    0     },
+		{ L"32K+"sv,    0     },
+		{ L"0"sv,       0     },
+		{ L"1"sv,       1     },
+		{ L"32K"sv,    32 * K },
+		{ L"32k"sv,    32 * k },
+		{ L"640K"sv,  640 * K },
+		{ L"640k"sv,  640 * k },
+		{ L"1M"sv,      1 * M },
+		{ L"1m"sv,      1 * m },
+		{ L"345M"sv,  345 * M },
+		{ L"345m"sv,  345 * m },
+		{ L"2G"sv,      2 * G },
+		{ L"2g"sv,      2 * g },
+		{ L"3T"sv,      3 * T },
+		{ L"3t"sv,      3 * t },
+		{ L"42P"sv,    42 * P },
+		{ L"42p"sv,    42 * p },
+		{ L"1E"sv,      1 * E },
+		{ L"1e"sv,      1 * e },
+		{ L"18E"sv,    18 * E },
+		{ L"18e"sv,    18 * e },
 	};
 
 	for (const auto& i: Tests)
@@ -1697,14 +1704,9 @@ TEST_CASE("CanContainWholeWord")
 	}
 }
 
-static consteval auto mutiply(auto const Value, auto const Multiplier)
-{
-	return static_cast<unsigned long long>(Value * static_cast<decltype(Value)>(std::to_underlying(Multiplier)));
-}
-
 #define DEFINE_LITERAL(U) \
-static consteval auto operator ""_##U(unsigned long long const Value) { return mutiply(Value, binary::U); } \
-static consteval auto operator ""_##U(long double const Value)        { return mutiply(Value, binary::U); }
+[[maybe_unused]] static consteval auto operator ""_##U(unsigned long long const Value) { return Value * test_units::U; } \
+[[maybe_unused]] static consteval auto operator ""_##U(long double const Value)        { return static_cast<unsigned long long>(Value * test_units::U); }
 
 DEFINE_LITERAL(K)
 DEFINE_LITERAL(M)
@@ -1712,6 +1714,13 @@ DEFINE_LITERAL(G)
 DEFINE_LITERAL(T)
 DEFINE_LITERAL(P)
 DEFINE_LITERAL(E)
+
+DEFINE_LITERAL(k)
+DEFINE_LITERAL(m)
+DEFINE_LITERAL(g)
+DEFINE_LITERAL(t)
+DEFINE_LITERAL(p)
+DEFINE_LITERAL(e)
 
 #undef DEFINE_LITERAL
 
@@ -1770,19 +1779,19 @@ TEST_CASE("FileSizeToStrInvariant")
 		{ 10.14_K,    L"10.1 K"sv,   L"10.4 k"sv,     0, COLFLAGS_FLOATSIZE },
 		{ 10.18_K,    L"10.2 K"sv,   L"10.4 k"sv,     0, COLFLAGS_FLOATSIZE },
 		{ 100_K,      L"100 K"sv,    L"102 k"sv,      0, COLFLAGS_FLOATSIZE },
+
 		{ 1_K,        L"1.00 K"sv,   L"1.02 k"sv,     0, COLFLAGS_FLOATSIZE },
-		{ 1.0_K,      L"1.00 K"sv,   L"1.02 k"sv,     0, COLFLAGS_FLOATSIZE },
+		{ 1_k,        L"1000"sv,     L"1.00 k"sv,     0, COLFLAGS_FLOATSIZE },
 		{ 1_M,        L"1.00 M"sv,   L"1.05 m"sv,     0, COLFLAGS_FLOATSIZE },
-		{ 1.0_M,      L"1.00 M"sv,   L"1.05 m"sv,     0, COLFLAGS_FLOATSIZE },
+		{ 1_m,        L"977 K"sv,    L"1.00 m"sv,     0, COLFLAGS_FLOATSIZE },
 		{ 1_G,        L"1.00 G"sv,   L"1.07 g"sv,     0, COLFLAGS_FLOATSIZE },
-		{ 1.0_G,      L"1.00 G"sv,   L"1.07 g"sv,     0, COLFLAGS_FLOATSIZE },
+		{ 1_g,        L"954 M"sv,    L"1.00 g"sv,     0, COLFLAGS_FLOATSIZE },
 		{ 1_T,        L"1.00 T"sv,   L"1.10 t"sv,     0, COLFLAGS_FLOATSIZE },
-		{ 1.0_T,      L"1.00 T"sv,   L"1.10 t"sv,     0, COLFLAGS_FLOATSIZE },
+		{ 1_t,        L"931 G"sv,    L"1.00 t"sv,     0, COLFLAGS_FLOATSIZE },
 		{ 1_P,        L"1.00 P"sv,   L"1.13 p"sv,     0, COLFLAGS_FLOATSIZE },
-		{ 1.0_P,      L"1.00 P"sv,   L"1.13 p"sv,     0, COLFLAGS_FLOATSIZE },
+		{ 1_p,        L"909 T"sv,    L"1.00 p"sv,     0, COLFLAGS_FLOATSIZE },
 		{ 1_E,        L"1.00 E"sv,   L"1.15 e"sv,     0, COLFLAGS_FLOATSIZE },
-		{ 1.0_E,      L"1.00 E"sv,   L"1.15 e"sv,     0, COLFLAGS_FLOATSIZE },
-		{ max,        L"16.0 E"sv,   L"18.4 e"sv,     0, COLFLAGS_FLOATSIZE },
+		{ 1_e,        L"888 P"sv,    L"1.00 e"sv,     0, COLFLAGS_FLOATSIZE },
 
 		{ max,        L"16.0 E"sv,   L"18.4 e"sv,     6, COLFLAGS_FLOATSIZE },
 		{ max,         L" 16 E"sv,    L" 18 e"sv,     5, COLFLAGS_FLOATSIZE },
@@ -2337,6 +2346,58 @@ TEST_CASE("xwcsncpy")
 			const auto ResultSize = BufferSize? std::min(i.Src.size(), BufferSize - 1) : 0;
 			REQUIRE(std::equal(i.Src.cbegin(), i.Src.cbegin() + ResultSize, Buffer, Buffer + ResultSize));
 			REQUIRE(Buffer[ResultSize] == L'\0');
+		}
+	}
+}
+
+TEST_CASE("SearchString.Regex")
+{
+	static const struct
+	{
+		string_view Haystack, Pattern;
+		int StartPos;
+		bool Reverse;
+		bool Found;
+		int ExpectedPos, ExpectedLength;
+	}
+	Tests[]
+	{
+		// Reverse search with cursor beyond EOL
+		{ L"foo bar foo"sv, L"foo"sv, 100, true,  true,   8, 3 },
+		{ L"foo bar foo"sv, L"foo"sv,  12, true,  true,   8, 3 },
+		{ L"foo bar foo"sv, L"foo"sv,  11, true,  true,   8, 3 },
+		{ L"foo bar foo"sv, L"foo"sv,   8, true,  true,   8, 3 },
+		{ L"foo bar foo"sv, L"foo"sv,   7, true,  true,   0, 3 },
+		{ L"foo bar foo"sv, L"foo"sv,  -1, true,  false,  0, 0 },
+		{ L"foo bar foo"sv, L"baz"sv, 100, true,  false,  0, 0 },
+
+		// Reverse zero-length / anchor matches beyond EOL
+		{ L"abc"sv,         L"$"sv,    10, true,  true,   3, 0 },
+		{ L""sv,            L"^$"sv,    5, true,  true,   0, 0 },
+
+		// Forward search still rejects start positions beyond EOL
+		{ L"foo bar foo"sv, L"foo"sv,   0, false, true,   0, 3 },
+		{ L"foo bar foo"sv, L"foo"sv,  12, false, false,  0, 0 },
+		{ L"foo bar foo"sv, L"foo"sv, 100, false, false,  0, 0 },
+	};
+
+	for (const auto& i: Tests)
+	{
+		RegExp re;
+		re.Compile(i.Pattern, OP_OPTIMIZE);
+
+		regex_match Match;
+		exact_searcher const Searcher(i.Pattern);
+		int CurPos = i.StartPos;
+		int SearchLength = -1;
+
+		const auto Found = SearchString(i.Haystack, i.Pattern, Searcher, re, Match, CurPos, { .Reverse = i.Reverse, .Regex = true }, SearchLength, L" "sv);
+
+		REQUIRE(Found == i.Found);
+		if (Found)
+		{
+			REQUIRE(CurPos == i.ExpectedPos);
+			REQUIRE(SearchLength == i.ExpectedLength);
 		}
 	}
 }

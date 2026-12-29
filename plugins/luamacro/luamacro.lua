@@ -8,6 +8,8 @@ local F, Msg = far.Flags, nil
 local bor = bit64.bor
 local JoinPath = win.JoinPath
 local co_yield, co_resume, co_status = coroutine.yield, coroutine.resume, coroutine.status
+local string_format, string_gsub, string_match, string_sub
+    = string.format, string.gsub, string.match, string.sub
 
 local PROPAGATE={} -- a unique value, inaccessible to scripts.
 local gmeta = { __index=_G }
@@ -38,7 +40,7 @@ end
 function coroutine.resume(co, ...) return yield_resume(co, co_resume(co, ...)) end
 
 local ErrMsg = function(msg, title, buttons, flags)
-  if type(msg)=="string" and not msg:utf8valid() and string.sub(msg,1,3)~="..." then
+  if type(msg)=="string" and not msg:utf8valid() and string_sub(msg,1,3)~="..." then
     local wstr = win.MultiByteToWideChar(msg, win.GetACP(), "e")
     msg = wstr and win.Utf16ToUtf8(wstr) or msg
   end
@@ -208,7 +210,7 @@ local function safe_tostring (obj)
   local success, str = pcall(tostring, obj)
   if not success then
     if type(str)~="string" then
-      str = string.format("(error object is a %s value)", type(str))
+      str = string_format("(error object is a %s value)", type(str))
     end
     return nil, str
   elseif type(str)~="string" then
@@ -227,10 +229,66 @@ local function formatErr (obj)
     if mt and mt.__tostring~=nil then
       obj = safe_tostring(obj) or "error in error handling"
     else
-      obj = string.format("(error object is a %s value)", tname)
+      obj = string_format("(error object is a %s value)", tname)
     end
   end
   return obj
+end
+
+local function RewriteMoonTraceback (msg)
+  if type(msg) ~= "string" then return msg end
+  local line_tables = package.loaded["moonscript.line_tables"]
+  if not line_tables or not next(line_tables) then return msg end
+  local ok, errors = pcall(require, "moonscript.errors")
+  if not (ok and errors.reverse_line_number) then return msg end
+
+  local cache = {}
+
+  local function resolve (fname)
+    local tbl = line_tables["@" .. fname]
+    if tbl then return fname, tbl end
+    if string_sub(fname, 1, 3) == "..." then
+      local tail = string_sub(fname, 4)
+      if #tail > 0 then
+        for k, v in pairs(line_tables) do
+          if type(k) == "string" and #k > #tail
+             and string_sub(k, 1, 1) == "@"
+             and string_sub(k, -#tail) == tail
+          then
+            return string_sub(k, 2), v
+          end
+        end
+      end
+    end
+  end
+
+  local function map_line (fname, line)
+    local full, tbl = resolve(fname)
+    if tbl then
+      local ok2, mline = pcall(errors.reverse_line_number, full, tbl, tonumber(line), cache)
+      if ok2 and type(mline) == "number" then
+        return mline
+      end
+    end
+  end
+
+  local function rewrite_line (s)
+    local indent, fname, line, rest = string_match(s, "^(\t?)(.-):(%d+): (.*)$")
+    if fname then
+      local mline = map_line(fname, line)
+      if mline then
+        s = string_format("%s%s:%d: (%s) %s", indent, fname, mline, line, rest)
+      end
+    end
+    return (string_gsub(s, "(<)([^<>]-):(%d+)(>)", function(op, f, l, cl)
+      local mline = map_line(f, l)
+      if mline then
+        return string_format("%s%s:%d (%s)%s", op, f, mline, l, cl)
+      end
+    end))
+  end
+
+  return (string_gsub(msg, "[^\n]+", rewrite_line))
 end
 
 local function FixReturn (handle, ok, ...)
@@ -244,8 +302,8 @@ local function FixReturn (handle, ok, ...)
       return F.MPRT_NORMALFINISH, pack(true, ...)
     end
   else
-    local msg = string.gsub(debug.traceback(handle.coro, formatErr(ret1)), "\n\t", "\n   ")
-    ErrMsg(msg)
+    local msg = RewriteMoonTraceback(debug.traceback(handle.coro, formatErr(ret1)))
+    ErrMsg((string_gsub(msg, "\n\t", "\n   ")))
     return F.MPRT_ERRORFINISH
   end
 end
@@ -335,7 +393,13 @@ local function About()
   local text = ("%s %d.%d.%d build %d"):format(GInfo.Title, unpack(GInfo.Version))
 
   -- Lua/LuaJIT
-  text = text.."\n"..(jit and jit.version or _VERSION)
+  if jit then
+    local str = jit.version:match(("%d"):rep(10))
+    str = str and os.date(" (%Y-%m-%d)", str) or ""
+    text = text.."\n"..jit.version..str
+  else
+    text = text.."\n".._VERSION
+  end
 
   -- MoonScript and LPeg
   local ok,lib = pcall(require, "moonscript.version")
@@ -356,7 +420,8 @@ local function ShowAndPass(...) far.Show(...) return ... end
 local function ShowCmdLineHelp()
   local windir, fardir = win.GetEnv("WINDIR"), win.GetEnv("FARHOME")
   if windir and fardir then
-    local suffix = win.GetEnv("FARLANG")=="Russian" and "ru" or "en"
+    local lang = win.GetEnv("FARLANG")
+    local suffix = (lang=="Polish" and "pl") or (lang=="Russian" and "ru") or "en"
     local topic = JoinPath(fardir, "Encyclopedia", "macroapi_manual."..suffix..".chm::/92.html")
     win.ShellExecute(nil, nil, JoinPath(windir,"hh.exe"), topic)
   end
@@ -364,14 +429,20 @@ end
 
 local function Open_CommandLine (strCmdLine)
   local prefix, text = strCmdLine:match("^%s*([^:%s]+):%s*(.-)%s*$")
-  if not prefix then return end -- this can occur with Plugin.Command()
+  if not prefix then -- this can occur with Plugin.Command()
+    return
+  end
+  ----------------------------------------------------------------------------
   prefix = prefix:lower()
+  local Command = text:match("%S*")
+  local cmd = Command:lower()
+  ----------------------------------------------------------------------------
   if prefix == "lm" or prefix == "macro" then
-    if text == "" then
-      ShowCmdLineHelp(); return;
-    end
-    local cmd = text:match("%S*"):lower()
-    if cmd == "load" then
+    if cmd == "" then
+      ShowCmdLineHelp()
+    elseif cmd == "about" then
+      About()
+    elseif cmd == "load" then
       local paths = text:match("%S.*",5)
       paths = paths and paths:gsub([[^"(.+)"$]], "%1")
       far.MacroLoadAll(paths)
@@ -379,14 +450,12 @@ local function Open_CommandLine (strCmdLine)
       utils.WriteMacros()
     elseif cmd == "unload" then
       utils.UnloadMacros()
-    elseif cmd == "about" then
-      About()
     elseif cmd == "test" then
       far.MacroPost( [[
         local function errorhandler(err) win.OutputDebugString(debug.traceback(err)) end
         local function Quit(n) actl.Quit(n) Keys("Esc") end
         local OK, R
-        R = win.JoinPath(far.PluginStartupInfo().ModuleDir, "macrotest.lua")
+        R = win.JoinPath(far.PluginStartupInfo().ModuleDir, "test\\macrotest.lua")
         R = loadfile(R) or Quit(1)
         OK, R = pcall(R)
         OK = OK or Quit(2)
@@ -397,9 +466,10 @@ local function Open_CommandLine (strCmdLine)
       ]], 0, "CtrlShiftF12")
     elseif cmd == "browser" then
       macrobrowser()
-    elseif cmd ~= "" then
-      ErrMsg(Msg.CL_UnsupportedCommand .. cmd)
+    else
+      ErrMsg(Msg.CL_UnsupportedCommand..prefix..":"..Command)
     end
+  ----------------------------------------------------------------------------
   elseif prefix == "lua" or prefix == "moon" or prefix == "luas" or prefix == "moons" then
     if text=="" then ShowCmdLineHelp(); return;  end
     local show = false
@@ -424,6 +494,7 @@ local function Open_CommandLine (strCmdLine)
     else
       ErrMsg(f2)
     end
+  ----------------------------------------------------------------------------
   else
     local item = utils.GetPrefixes()[prefix]
     if item then return item.action(prefix, text) end
@@ -561,6 +632,7 @@ local function Init()
     loadmacro         = loadmacro,
     pack              = pack,
     yieldcall         = yieldcall,
+    RewriteMoonTraceback = RewriteMoonTraceback,
   }
   Shared.MacroCallFar, far.MacroCallFar = far.MacroCallFar, nil
   Shared.MacroCallToLua, far.MacroCallToLua = far.MacroCallToLua, nil
@@ -573,6 +645,8 @@ local function Init()
 
   Msg = RunPluginFile("lang.lua");
   Shared.Msg = Msg
+
+  Shared.Constants = RunPluginFile("constants.lua")
 
   utils = RunPluginFile("utils.lua", Shared)
   Shared.utils = utils

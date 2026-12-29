@@ -49,7 +49,6 @@ THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 // Common:
 #include "common/chrono.hpp"
 #include "common/from_string.hpp"
-#include "common/view/zip.hpp"
 
 // External:
 #include "format.hpp"
@@ -341,8 +340,8 @@ static string StrFTime(string_view const Format, const tm& Time)
 						return 0h / 1h;
 
 					using namespace std::chrono;
-					const auto Offset = split_duration<hours, minutes>(Tz->Offset);
-					return Offset.get<hours>() / 1h * 100 + Offset.get<minutes>() / 1min;
+					const auto [Hours, Minutes] = split_duration<hours, minutes>(Tz->Offset);
+					return Hours / 1h * 100 + Minutes / 1min;
 				}();
 
 				far::format_to(Result, L"{:+05}"sv, HHMM);
@@ -426,7 +425,7 @@ namespace
 // 0123456789012345
 // ^  ^  ^  ^
 // 12 12 12 1234567
-static constexpr time_ranges TimeRanges{ { {0, 2}, { 3, 2 }, { 6, 2 }, { 9, 7 } } };
+static constexpr time_ranges TimeRanges{{ { 0, 2 }, { 3, 2 }, { 6, 2 }, { 9, 7 } }};
 
 static date_ranges get_date_ranges(date_type const DateFormat)
 {
@@ -438,7 +437,7 @@ static date_ranges get_date_ranges(date_type const DateFormat)
 		// 01234567890
 		// ^     ^  ^
 		// 12345 12 12
-		return { { { 0, 5 }, { 6, 2 }, { 9, 2 } } };
+		return {{ { 0, 5 }, { 6, 2 }, { 9, 2 } }};
 
 	case date_type::dmy:
 	case date_type::mdy:
@@ -673,16 +672,16 @@ std::tuple<string, string> duration_to_string(os::chrono::duration Duration)
 	using namespace std::chrono;
 	using namespace os::chrono;
 
-	const auto Parts = split_duration<days, hours, minutes, seconds, hectonanoseconds>(Duration);
+	const auto [Days, Hours, Minutes, Seconds, Hectonanoseconds] = split_duration<days, hours, minutes, seconds, hectonanoseconds>(Duration);
 
 	return
 	{
-		str(Parts.get<days>() / 1_d),
+		str(Days / 1_d),
 		far::format(L"{0:02}{4}{1:02}{4}{2:02}{5}{3:0{6}}"sv,
-			Parts.get<hours>() / 1h,
-			Parts.get<minutes>() / 1min,
-			Parts.get<seconds>() / 1s,
-			Parts.get<hectonanoseconds>() / 1_hns,
+			Hours / 1h,
+			Minutes / 1min,
+			Seconds / 1s,
+			Hectonanoseconds / 1_hns,
 			locale.time_separator(),
 			locale.decimal_separator(),
 			decimal_duration_width<hectonanoseconds>()
@@ -694,12 +693,12 @@ string duration_to_string_hms(os::chrono::duration Duration)
 {
 	using namespace std::chrono;
 
-	const auto Parts = split_duration<hours, minutes, seconds>(Duration);
+	const auto [Hours, Minutes, Seconds] = split_duration<hours, minutes, seconds>(Duration);
 
 	return far::format(L"{0:02}{3}{1:02}{3}{2:02}"sv,
-		Parts.get<hours>() / 1h,
-		Parts.get<minutes>() / 1min,
-		Parts.get<seconds>() / 1s,
+		Hours / 1h,
+		Minutes / 1min,
+		Seconds / 1s,
 		locale.time_separator()
 	);
 }
@@ -709,32 +708,32 @@ string duration_to_string_hr(os::chrono::duration Duration)
 	using namespace std::chrono;
 	using namespace os::chrono;
 
-	const auto Parts = split_duration<days, hours, minutes, seconds, hectonanoseconds>(Duration);
+	const auto [Days, Hours, Minutes, Seconds, Hectonanoseconds] = split_duration<days, hours, minutes, seconds, hectonanoseconds>(Duration);
 
 	const long long Values[]
 	{
-		Parts.get<days>() / 1_d,
-		Parts.get<hours>() / 1h,
-		Parts.get<minutes>() / 1min,
+		Days / 1_d,
+		Hours / 1h,
+		Minutes / 1min,
 	};
 
 	string Result;
 
-	for (const auto& [v, s]: zip(Values, L"dhm"sv))
+	for (const auto& [v, s]: std::views::zip(Values, L"dhm"sv))
 	{
 		if (v)
 			far::format_to(Result, L"{}{} "sv, v, s);
 	}
 
-	const auto Seconds = Parts.get<seconds>() / 1s;
-	const auto Decimals = Parts.get<hectonanoseconds>() / 1_hns;
+	const auto SecondsInteger = Seconds / 1s;
+	const auto SecondsDecimal = Hectonanoseconds / 1_hns;
 
-	if (Seconds || Decimals || Result.empty())
+	if (SecondsInteger || SecondsDecimal || Result.empty())
 	{
-		far::format_to(Result, L"{}"sv, Seconds);
+		far::format_to(Result, L"{}"sv, SecondsInteger);
 
-		if (Decimals)
-			far::format_to(Result, L".{:0{}}"sv, Decimals, decimal_duration_width<hectonanoseconds>());
+		if (SecondsDecimal)
+			far::format_to(Result, L".{:0{}}"sv, SecondsDecimal, decimal_duration_width<hectonanoseconds>());
 
 		Result += L's';
 	}
@@ -823,7 +822,13 @@ string pe_timestamp()
 	const auto& FarNtHeaders = view_as<IMAGE_NT_HEADERS>(FarModule, FarDosHeader.e_lfanew);
 	// TimeDateStamp is the low 32 bits of the time stamp of the image.
 	// This will work till 2106-02-07 06:28:15, which is good enough for now.
-	return timestamp(os::chrono::nt_clock::from_time_t(FarNtHeaders.FileHeader.TimeDateStamp));
+	auto PeTimestamp = timestamp(os::chrono::nt_clock::from_time_t(FarNtHeaders.FileHeader.TimeDateStamp));
+
+	// time_t has second precision, no point in showing ".000" for milliseconds
+	if (const auto MsSuffix = L".000"sv; PeTimestamp.ends_with(MsSuffix))
+		PeTimestamp.resize(PeTimestamp.size() - MsSuffix.size());
+
+	return PeTimestamp;
 }
 
 template<typename T>

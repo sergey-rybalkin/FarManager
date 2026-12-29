@@ -60,7 +60,6 @@ THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include "keyboard.hpp"
 #include "message.hpp"
 #include "filefilter.hpp"
-#include "fileowner.hpp"
 #include "stddlg.hpp"
 #include "pathmix.hpp"
 #include "exitcode.hpp"
@@ -756,6 +755,9 @@ intptr_t WINAPI apiMenuFn(
 	return cpp_try(
 	[&]
 	{
+		if (BreakCode)
+			*BreakCode = -1;
+
 		if (Global->WindowManager->ManagerIsDown())
 			return -1;
 
@@ -782,9 +784,6 @@ intptr_t WINAPI apiMenuFn(
 				FarMenu->SetId(*Id);
 			}
 
-			if (BreakCode)
-				*BreakCode=-1;
-
 			{
 				const auto Topic = help::make_topic(UuidToPlugin(PluginId), NullToEmpty(HelpTopic));
 				if (!Topic.empty())
@@ -809,7 +808,7 @@ intptr_t WINAPI apiMenuFn(
 					Selected++;
 				}
 
-				CurItem.Name = NullToEmpty(i.Text);
+				CurItem.set_name(NullToEmpty(i.Text));
 				if(CurItem.Flags&LIF_SEPARATOR)
 				{
 					CurItem.AccelKey=0;
@@ -1216,13 +1215,22 @@ intptr_t WINAPI apiMessageFn(const UUID* PluginId, const UUID* Id, unsigned long
 			string_view StrItems = std::bit_cast<const wchar_t*>(Items);
 
 			// Plugins expect that the trailing \n is ignored here, even though it's not promised anywhere.
+			bool TrailingNewLine = false;
 			if (StrItems.ends_with(L'\n'))
+			{
 				StrItems.remove_suffix(1);
+				TrailingNewLine = true;
+			}
+
+			const auto LinesCount = std::ranges::count(StrItems, L'\n') + 1;
+			Strings.reserve(LinesCount == 1 && TrailingNewLine? 2 : LinesCount);
 
 			for (const auto& i: enum_tokens(StrItems, L"\n"sv))
-			{
 				Strings.emplace_back(i);
-			}
+
+			if (Strings.size() == 1 && TrailingNewLine)
+				Strings.emplace_back();
+
 			AssignStrings(std::move(Strings));
 		}
 		else
@@ -1681,6 +1689,8 @@ intptr_t WINAPI apiViewer(const wchar_t *FileName,const wchar_t *Title,
 		if (Global->WindowManager->ManagerIsDown())
 			return FALSE;
 
+		CodePage = encoding::codepage::normalise(CodePage);
+
 		const auto DisableHistory = (Flags & VF_DISABLEHISTORY) != 0;
 
 		// $ 15.05.2002 SKV - Запретим вызов немодального редактора viewer-а из модального.
@@ -1777,6 +1787,8 @@ intptr_t WINAPI apiEditor(const wchar_t* FileName, const wchar_t* Title, intptr_
 	{
 		if (Global->WindowManager->ManagerIsDown())
 			return EEC_OPEN_ERROR;
+
+		CodePage = encoding::codepage::normalise(CodePage);
 
 		/* $ 12.07.2000 IS
 		 Проверка флагов редактора (раньше они игнорировались) и открытие
@@ -2143,7 +2155,7 @@ size_t WINAPI apiGetFileOwner(const wchar_t *Computer, const wchar_t *Name, wcha
 	[&]
 	{
 		string strOwner;
-		if (!GetFileOwner(NullToEmpty(Computer), NullToEmpty(Name), strOwner))
+		if (!os::fs::get_file_owner(NullToEmpty(Name), NullToEmpty(Computer), strOwner))
 			return 0uz;
 
 		if (Owner && Size)
@@ -2615,7 +2627,7 @@ static intptr_t WINAPI apiRegExpControl(HANDLE hHandle, FAR_REGEXP_CONTROL_COMMA
 			}
 			catch (regex_exception const& e)
 			{
-				LOGERROR(L"RECTL_COMPILE error: {}; position {}"sv, e.message(), e.position());
+				LOGERROR(L"RECTL_COMPILE: {}"sv, e.message());
 				Handle.set_status(e);
 				return false;
 			}
@@ -2648,7 +2660,7 @@ static intptr_t WINAPI apiRegExpControl(HANDLE hHandle, FAR_REGEXP_CONTROL_COMMA
 			}
 			catch (regex_exception const& e)
 			{
-				LOGERROR(L"RECTL_{}CHEX error: {}; position {}"sv, Command == RECTL_SEARCHEX ? L"SEAR"s : L"MAT"s, e.message(), e.position());
+				LOGERROR(L"RECTL_{}CHEX: {}"sv, Command == RECTL_SEARCHEX? L"SEAR"s : L"MAT"s, e.message());
 				Handle.set_status(e);
 				return false;
 			}

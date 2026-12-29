@@ -442,7 +442,7 @@ intptr_t ShellCopy::CopyDlgProc(Dialog* Dlg,intptr_t Msg,intptr_t Param1,void* P
 			if (record.EventType==KEY_EVENT)
 			{
 				const auto key = InputRecordToKey(&record);
-				if (!Global->Opt->Tree.TurnOffCompletely)
+				if (Global->Opt->Tree.Enable)
 				{
 					if (any_of(key, KEY_ALTF10, KEY_RALTF10, KEY_F10, KEY_SHIFTF10))
 					{
@@ -513,7 +513,7 @@ intptr_t ShellCopy::CopyDlgProc(Dialog* Dlg,intptr_t Msg,intptr_t Param1,void* P
 			     в списке.
 			*/
 			const auto MultiCopy = Dlg->SendMessage(DM_GETCHECK, ID_SC_MULTITARGET, nullptr) == BSTATE_CHECKED;
-			string strOldFolder = std::bit_cast<const wchar_t*>(Dlg->SendMessage(DM_GETCONSTTEXTPTR, ID_SC_TARGETEDIT, nullptr));
+			string strOldFolder{ get_dialog_item_text(Dlg, ID_SC_TARGETEDIT) };
 			string strNewFolder;
 
 			if (AltF10 == 2)
@@ -564,7 +564,7 @@ intptr_t ShellCopy::CopyDlgProc(Dialog* Dlg,intptr_t Msg,intptr_t Param1,void* P
 						strNewFolder.insert(0, strOldFolder);
 					}
 
-					Dlg->SendMessage(DM_SETTEXTPTR,ID_SC_TARGETEDIT, UNSAFE_CSTR(strNewFolder));
+					set_dialog_item_text(Dlg, ID_SC_TARGETEDIT, strNewFolder);
 					Dlg->SendMessage(DM_SETFOCUS, ID_SC_TARGETEDIT, nullptr);
 				}
 			}
@@ -647,7 +647,7 @@ ShellCopy::ShellCopy(
 	// ***********************************************************************
 	int DlgW = 76, DlgH = 17;
 
-	FARDIALOGITEMFLAGS no_tree = Global->Opt->Tree.TurnOffCompletely ? DIF_HIDDEN|DIF_DISABLE : 0;
+	FARDIALOGITEMFLAGS no_tree = Global->Opt->Tree.Enable ? 0 : DIF_HIDDEN|DIF_DISABLE;
 
 	auto CopyDlg = MakeDialogItems<ID_SC_COUNT>(
 	{
@@ -682,15 +682,15 @@ ShellCopy::ShellCopy(
 	{
 		{
 			const auto& Str = msg(lng::MCopySecurity);
-			CopyDlg[ID_SC_SECURITY_DEFAULT].X1 = CopyDlg[ID_SC_SECURITY_TITLE].X1 + Str.size() - (contains(Str, L'&')? 1 : 0) + 1;
+			CopyDlg[ID_SC_SECURITY_DEFAULT].X1 = CopyDlg[ID_SC_SECURITY_TITLE].X1 + Str.size() - (Str.contains(L'&')? 1 : 0) + 1;
 		}
 		{
 			const auto& Str = msg(lng::MCopySecurityDefault);
-			CopyDlg[ID_SC_SECURITY_COPY].X1 = CopyDlg[ID_SC_SECURITY_DEFAULT].X1 + Str.size() - (contains(Str, L'&')? 1 : 0) + 5;
+			CopyDlg[ID_SC_SECURITY_COPY].X1 = CopyDlg[ID_SC_SECURITY_DEFAULT].X1 + Str.size() - (Str.contains(L'&')? 1 : 0) + 5;
 		}
 		{
 			const auto& Str = msg(lng::MCopySecurityCopy);
-			CopyDlg[ID_SC_SECURITY_INHERIT].X1 = CopyDlg[ID_SC_SECURITY_COPY].X1 + Str.size() - (contains(Str, L'&')? 1 : 0) + 5;
+			CopyDlg[ID_SC_SECURITY_INHERIT].X1 = CopyDlg[ID_SC_SECURITY_COPY].X1 + Str.size() - (Str.contains(L'&')? 1 : 0) + 5;
 		}
 	}
 
@@ -2062,7 +2062,7 @@ COPY_CODES ShellCopy::ShellCopyOneFile(
 				else
 					strCopiedName = NamePart;
 
-				TreeList::RenTreeName(strSrcFullName, ConvertNameToFull(strDest));
+				TreeList::RenTreeName(strSrcFullName, ConvertNameToFull(strDestPath));
 				return SameName? COPY_SKIPPED : COPY_SUCCESS_MOVE;
 			}
 

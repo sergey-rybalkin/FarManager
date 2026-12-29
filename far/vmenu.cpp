@@ -73,7 +73,6 @@ THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include "common/scope_exit.hpp"
 #include "common/uuid.hpp"
 #include "common/view/enumerate.hpp"
-#include "common/view/zip.hpp"
 
 // External:
 #include "format.hpp"
@@ -524,19 +523,23 @@ namespace
 
 	string_view get_item_text(const menu_item_ex& Item)
 	{
-		return Item.Name;
+		return Item.get_name();
 	}
 
-	int safe_get_item_annotation(menu_item_ex const& Item)
+	int get_item_visual_length(const menu_item_ex& Item, const bool ShowAmpersand)
 	{
-		return Item.Annotation.transform([](const auto Annotation) { return Annotation.start(); }).value_or(0);
+		if (Item.VisualLength != Item.InvalidVisualLength)
+			return Item.VisualLength;
+
+		const auto ItemText{ get_item_text(Item) };
+		return Item.VisualLength = static_cast<int>(ShowAmpersand ? visual_string_length(ItemText) : HiStrlen(ItemText));
 	}
 
 	std::pair<int, int> item_hpos_limits(const int ItemLength, const int TextAreaWidth, const item_hscroll_policy Policy) noexcept
 	{
 		using enum item_hscroll_policy;
 
-		assert(ItemLength > 0);
+		assert(ItemLength >= 0);
 		assert(TextAreaWidth > 0);
 
 		switch (Policy)
@@ -545,7 +548,9 @@ namespace
 			return{ std::numeric_limits<int>::min(), std::numeric_limits<int>::max()};
 
 		case cling_to_edge:
-			return{ 1 - ItemLength, TextAreaWidth - 1 };
+			return ItemLength > 0
+				? std::pair{ 1 - ItemLength, TextAreaWidth - 1 }
+				: std::pair{ 0, TextAreaWidth };
 
 		case bound:
 			return{ std::min(0, TextAreaWidth - ItemLength), std::max(0, TextAreaWidth - ItemLength) };
@@ -673,14 +678,14 @@ VMenu::VMenu(private_tag, string Title, int MaxHeight, dialog_ptr ParentDialog):
 {
 }
 
-vmenu_ptr VMenu::create(string Title, std::span<menu_item const> const Data, int MaxHeight, DWORD Flags, dialog_ptr ParentDialog)
+vmenu_ptr VMenu::create(string Title, std::span<menu_item_data const> const Data, int MaxHeight, DWORD Flags, dialog_ptr ParentDialog)
 {
 	auto VmenuPtr = std::make_shared<VMenu>(private_tag(), std::move(Title), MaxHeight, ParentDialog);
 	VmenuPtr->init(Data, Flags);
 	return VmenuPtr;
 }
 
-void VMenu::init(std::span<menu_item const> const Data, DWORD Flags)
+void VMenu::init(std::span<menu_item_data const> const Data, DWORD Flags)
 {
 	SaveScr=nullptr;
 	SetMenuFlags(Flags | VMENU_MOUSEREACTION | VMENU_UPDATEREQUIRED);
@@ -865,22 +870,22 @@ void VMenu::UpdateSelectPos()
 	{
 		if (!item_can_have_focus(Item))
 		{
-			Item.SetSelect(false);
+			Item.set_select(false);
 		}
 		else
 		{
 			if (SelectPos == -1)
 			{
-				Item.SetSelect(true);
+				Item.set_select(true);
 				SelectPos = static_cast<int>(Index);
 			}
 			else if (SelectPos != static_cast<int>(Index))
 			{
-				Item.SetSelect(false);
+				Item.set_select(false);
 			}
 			else
 			{
-				Item.SetSelect(true);
+				Item.set_select(true);
 			}
 		}
 	}
@@ -949,7 +954,7 @@ int VMenu::AddItem(menu_item_ex&& NewItem,int PosAdd)
 
 	const auto ItemLength{ GetItemVisualLength(NewMenuItem) };
 	UpdateMaxLength(ItemLength);
-	m_HorizontalTracker->add_item(NewMenuItem.HorizontalPosition, ItemLength, safe_get_item_annotation(NewMenuItem));
+	m_HorizontalTracker->add_item(NewMenuItem.HorizontalPosition, ItemLength, SafeGetItemAnnotationStart(NewMenuItem));
 
 	const auto NewFlags = NewMenuItem.Flags;
 	NewMenuItem.Flags = 0;
@@ -967,22 +972,21 @@ bool VMenu::UpdateItem(const FarListUpdate *NewItem)
 
 	auto& Item = Items[NewItem->Index];
 	m_HorizontalTracker->remove_item(
-		Item.HorizontalPosition, GetItemVisualLength(Item), safe_get_item_annotation(Item));
+		Item.HorizontalPosition, GetItemVisualLength(Item), SafeGetItemAnnotationStart(Item));
 
 	// Освободим память... от ранее занятого ;-)
 	if (NewItem->Item.Flags&LIF_DELETEUSERDATA)
 	{
 		Item.ComplexUserData = {};
-		Item.Annotation.reset();
 	}
 
-	Item.Name = NullToEmpty(NewItem->Item.Text);
+	Item.set_name(NullToEmpty(NewItem->Item.Text));
 	UpdateItemFlags(NewItem->Index, NewItem->Item.Flags);
 	Item.SimpleUserData = NewItem->Item.UserData;
 
 	const auto ItemLength{ GetItemVisualLength(Item) };
 	UpdateMaxLength(ItemLength);
-	m_HorizontalTracker->add_item(Item.HorizontalPosition, ItemLength, safe_get_item_annotation(Item));
+	m_HorizontalTracker->add_item(Item.HorizontalPosition, ItemLength, SafeGetItemAnnotationStart(Item));
 
 	SetMenuFlags(VMENU_UPDATEREQUIRED | (bFilterEnabled ? VMENU_REFILTERREQUIRED : VMENU_NONE));
 
@@ -1013,7 +1017,7 @@ int VMenu::DeleteItem(int ID, int Count)
 			--ItemHiddenCount;
 
 		m_HorizontalTracker->remove_item(
-			I.HorizontalPosition, GetItemVisualLength(I), safe_get_item_annotation(I));
+			I.HorizontalPosition, GetItemVisualLength(I), SafeGetItemAnnotationStart(I));
 	}
 
 	// а вот теперь перемещения
@@ -1084,7 +1088,7 @@ void VMenu::SetCheck(int Position)
 	if (ItemPos < 0)
 		return;
 
-	Items[ItemPos].SetCheck();
+	Items[ItemPos].set_check(true);
 }
 
 void VMenu::SetCustomCheck(wchar_t Char, int Position)
@@ -1093,7 +1097,7 @@ void VMenu::SetCustomCheck(wchar_t Char, int Position)
 	if (ItemPos < 0)
 		return;
 
-	Items[ItemPos].SetCustomCheck(Char);
+	Items[ItemPos].set_check(Char);
 }
 
 void VMenu::ClearCheck(int Position)
@@ -1102,7 +1106,7 @@ void VMenu::ClearCheck(int Position)
 	if (ItemPos < 0)
 		return;
 
-	Items[ItemPos].ClearCheck();
+	Items[ItemPos].set_check(false);
 }
 
 void VMenu::RestoreFilteredItems()
@@ -1391,7 +1395,7 @@ long long VMenu::VMProcess(int OpCode, void* vParam, long long iParam)
 			const auto& menuEx = at(iParam);
 			if (OpCode == MCODE_F_MENU_GETVALUE)
 			{
-				*static_cast<string*>(vParam) = menuEx.Name;
+				*static_cast<string*>(vParam) = menuEx.get_name();
 				return 1;
 			}
 			else
@@ -1428,7 +1432,7 @@ long long VMenu::VMProcess(int OpCode, void* vParam, long long iParam)
 		{
 			if (!HasVisible())
 				return 0;
-			*static_cast<string*>(vParam) = at(SelectPos).Name;
+			*static_cast<string*>(vParam) = at(SelectPos).get_name();
 			return 1;
 		}
 
@@ -1900,13 +1904,15 @@ bool VMenu::ProcessKey(const Manager::Key& Key)
 		}
 		case KEY_MSWHEEL_UP:
 		{
-			SetSelectPos(SelectPos - 1, -1, true);
+			FarListPos Pos{ sizeof(Pos), SelectPos - 1, TopPos - 1 };
+			SetSelectPos(&Pos);
 			DrawMenu();
 			break;
 		}
 		case KEY_MSWHEEL_DOWN:
 		{
-			SetSelectPos(SelectPos + 1, 1, true);
+			FarListPos Pos{ sizeof(Pos), SelectPos + 1, TopPos + 1 };
+			SetSelectPos(&Pos);
 			DrawMenu();
 			break;
 		}
@@ -2079,6 +2085,8 @@ bool VMenu::ClickHandler(window* Menu, int const MenuClick)
 
 bool VMenu::ProcessMouse(const MOUSE_EVENT_RECORD *MouseEvent)
 {
+	// Need to use menu_layout instead of hard-coded positions relative to m_Where
+
 	if (IsMouseButtonEvent(MouseEvent->dwEventFlags) && MouseEvent->dwButtonState && !m_Where.contains(MouseEvent->dwMousePosition))
 	{
 		const auto NewButtonState = MouseEvent->dwButtonState & ~IntKeyState.PrevMouseButtonState;
@@ -2346,12 +2354,7 @@ bool VMenu::SetItemHPos(menu_item_ex& Item, const auto& GetNewHPos)
 	if (Item.Flags & LIF_SEPARATOR) return false;
 
 	const auto ItemLength{ GetItemVisualLength(Item) };
-	if (ItemLength <= 0)
-	{
-		assert(Item.HorizontalPosition == 0);
-		m_HorizontalTracker->update_item_hpos(Item.HorizontalPosition, 0, 0, 0);
-		return false;
-	}
+	assert(ItemLength >= 0);
 
 	const auto NewHPos = [&]
 	{
@@ -2363,7 +2366,7 @@ bool VMenu::SetItemHPos(menu_item_ex& Item, const auto& GetNewHPos)
 			return GetNewHPos(Item.HorizontalPosition, ItemLength);
 	}();
 
-	m_HorizontalTracker->update_item_hpos(Item.HorizontalPosition, NewHPos, ItemLength, safe_get_item_annotation(Item));
+	m_HorizontalTracker->update_item_hpos(Item.HorizontalPosition, NewHPos, ItemLength, SafeGetItemAnnotationStart(Item));
 
 	if (Item.HorizontalPosition == NewHPos) return false;
 	Item.HorizontalPosition = NewHPos;
@@ -2457,7 +2460,7 @@ bool VMenu::AlignAnnotations()
 	return SetAllItemsHPos(
 		[&](const menu_item_ex& Item)
 		{
-			return AlignPos - static_cast<int>(visual_string_length(get_item_text(Item).substr(0, safe_get_item_annotation(Item))));
+			return AlignPos - static_cast<int>(visual_string_length(get_item_text(Item).substr(0, SafeGetItemAnnotationStart(Item))));
 		});
 }
 
@@ -2821,16 +2824,17 @@ void VMenu::ConnectSeparator(const size_t ItemIndex, string& separator, const in
 	if (CheckFlags(VMENU_NOMERGEBORDER) || !m_FixedColumns.empty() || separator.size() <= 3)
 		return;
 
+	// Bug! The code below does not account for wide characters
 	for (const auto I : std::views::iota(0uz, separator.size() - 3))
 	{
 		const auto AnyPrev = ItemIndex > 0 && Items[ItemIndex - 1].HorizontalPosition == 0;
 		const auto AnyNext = ItemIndex < Items.size() - 1 && Items[ItemIndex + 1].HorizontalPosition == 0;
 
-		const auto PCorrection = AnyPrev && !CheckFlags(VMENU_SHOWAMPERSAND)? HiFindRealPos(Items[ItemIndex - 1].Name, I) - I : 0;
-		const auto NCorrection = AnyNext && !CheckFlags(VMENU_SHOWAMPERSAND)? HiFindRealPos(Items[ItemIndex + 1].Name, I) - I : 0;
+		const auto PCorrection = AnyPrev && !CheckFlags(VMENU_SHOWAMPERSAND)? HiFindRealPos(Items[ItemIndex - 1].get_name(), I) - I : 0;
+		const auto NCorrection = AnyNext && !CheckFlags(VMENU_SHOWAMPERSAND)? HiFindRealPos(Items[ItemIndex + 1].get_name(), I) - I : 0;
 
-		wchar_t PrevItem = (AnyPrev && Items[ItemIndex - 1].Name.size() > I + PCorrection)? Items[ItemIndex - 1].Name[I + PCorrection] : 0;
-		wchar_t NextItem = (AnyNext && Items[ItemIndex + 1].Name.size() > I + NCorrection)? Items[ItemIndex + 1].Name[I + NCorrection] : 0;
+		wchar_t PrevItem = (AnyPrev && Items[ItemIndex - 1].get_name().size() > I + PCorrection)? Items[ItemIndex - 1].get_name()[I + PCorrection] : 0;
+		wchar_t NextItem = (AnyNext && Items[ItemIndex + 1].get_name().size() > I + NCorrection)? Items[ItemIndex + 1].get_name()[I + NCorrection] : 0;
 
 		if (!PrevItem && !NextItem)
 			break;
@@ -2851,14 +2855,15 @@ void VMenu::ConnectSeparator(const size_t ItemIndex, string& separator, const in
 
 void VMenu::ApplySeparatorName(const menu_item_ex& Item, string& separator) const
 {
-	if (Item.Name.empty() || separator.size() <= 3)
+	if (Item.get_name().empty() || separator.size() <= 3)
 		return;
 
-	auto NameWidth{ std::min(Item.Name.size(), separator.size() - 2) };
+	// Bug! The code below does not account for wide characters
+	auto NameWidth{ std::min(Item.get_name().size(), separator.size() - 2) };
 	auto NamePos{ (separator.size() - NameWidth) / 2 };
 
 	separator[NamePos - 1] = L' ';
-	separator.replace(NamePos, NameWidth, fit_to_left(Item.Name, NameWidth));
+	separator.replace(NamePos, NameWidth, fit_to_left(Item.get_name(), NameWidth));
 	separator[NamePos + NameWidth] = L' ';
 }
 
@@ -2934,7 +2939,7 @@ std::tuple<string, segment> VMenu::GetItemTextWithHighlight(const menu_item_ex& 
 	const auto GetHighlight{
 		[&]
 		{
-			if (Item.Annotation) return *Item.Annotation;
+			if (m_ItemAnnotationProvider) return m_ItemAnnotationProvider(Item);
 			if (HotkeyPos != string::npos) return segment{ static_cast<int>(HotkeyPos), segment::length_tag{ 1 } };
 			if (Item.AutoHotkey) return segment{ static_cast<int>(Item.AutoHotkeyPos), segment::length_tag{ 1 } };
 			return segment{};
@@ -2956,13 +2961,16 @@ bool VMenu::DrawItemText(
 	if (const auto Indent{ std::max(Item.HorizontalPosition, 0) }; Indent > 0)
 	{
 		GotoXY(TextArea.start(), Y);
-		if (ClippedText(BlankLine.substr(0, Indent), TextArea)) return true;
+		if (ClippedText(BlankLine.substr(0, Indent), TextArea))
+			return Indent > TextArea.length() || !get_item_text(Item).empty();
 		// Sanity check: one space (U+0020) occupies one screen cell
 		assert(WhereX() == TextArea.start() + Indent);
 	}
 
+	// If get_item_text(Item).empty(), the loop below still works correctly.
+	// Since it does not advance CurX, filling the right margin after the loop works as expected.
 	const auto [ItemText, Highlight] { GetItemTextWithHighlight(Item) };
-	const auto Markup{ markup_highlight(string_view{ ItemText }, Highlight) };
+	const auto Markup{ markup_highlight(ItemText, Highlight) };
 	const std::array MarkupColors{ ColorIndices.Normal, ColorIndices.Highlighted, ColorIndices.Normal };
 	static_assert(Markup.size() == MarkupColors.size());
 
@@ -3402,7 +3410,7 @@ void VMenu::SetComplexUserData(const std::any& Data, int Position)
 }
 
 // Получить данные
-std::any* VMenu::GetComplexUserData(int Position)
+const std::any* VMenu::GetComplexUserData(int Position) const
 {
 	const auto ItemPos = GetItemPosition(Position);
 	if (ItemPos < 0 || static_cast<size_t>(ItemPos) >= Items.size())
@@ -3427,13 +3435,18 @@ void VMenu::RegisterExtendedDataProvider(extended_item_data_getter&& ExtendedDat
 	m_ExtendedDataSetter = std::move(ExtendedDataSetter);
 }
 
+void VMenu::RegisterItemAnnotationProvider(item_annotation_provider&& ItemAnnotationProvider)
+{
+	m_ItemAnnotationProvider = std::move(ItemAnnotationProvider);
+}
+
 FarListItem *VMenu::MenuItem2FarList(const menu_item_ex *MItem, FarListItem *FItem)
 {
 	if (FItem && MItem)
 	{
 		*FItem = {};
 		FItem->Flags = MItem->Flags;
-		FItem->Text = MItem->Name.c_str();
+		FItem->Text = MItem->get_name().c_str();
 		FItem->UserData = MItem->SimpleUserData;
 		return FItem;
 	}
@@ -3495,8 +3508,14 @@ void VMenu::SortItems(bool Reverse, int Offset)
 			strName1 = remove_highlight(get_item_text(a)),
 			strName2 = remove_highlight(get_item_text(b));
 
-		const auto Less = string_sort::less(string_view(strName1).substr(Param.Offset), string_view(strName2).substr(Param.Offset));
-		return Param.Reverse? !Less : Less;
+		auto
+			view1 = string_view{ strName1 }.substr(Param.Offset),
+			view2 = string_view{ strName2 }.substr(Param.Offset);
+
+		if (Param.Reverse)
+			std::swap(view1, view2);
+
+		return string_sort::less(view1, view2);
 	}, Reverse, Offset);
 }
 
@@ -3513,7 +3532,7 @@ bool VMenu::Pack()
 			if (!(Items[FirstIndex].Flags & LIF_SEPARATOR) && !(Items[LastIndex].Flags & LIF_SEPARATOR))
 			{
 				// Not using get_item_text because... just in case
-				if (Items[FirstIndex].Name == Items[LastIndex].Name)
+				if (Items[FirstIndex].get_name() == Items[LastIndex].get_name())
 				{
 					DeleteItem(static_cast<int>(LastIndex));
 				}
@@ -3535,27 +3554,29 @@ const UUID& VMenu::Id() const
 	return MenuId;
 }
 
-std::vector<string> VMenu::AddHotkeys(std::span<menu_item> const MenuItems)
+void VMenu::DecorateItemsWithHotkeys(std::span<menu_item_data> const Data, const bool ShowAmpersand)
 {
-	std::vector<string> Result(MenuItems.size());
+	if (Data.empty()) return;
 
-	const size_t MaxLength = std::ranges::fold_left(MenuItems, 0uz, [](size_t Value, const auto& i)
+	const auto VisualLengths{ Data
+		| std::views::transform([ShowAmpersand](const auto& Item) {
+			return ShowAmpersand ? visual_string_length(Item.Name) : HiStrlen(Item.Name); })
+		| std::ranges::to<std::vector>()
+	};
+
+	const auto MaxVisualLength{ std::ranges::max(VisualLengths) };
+	const string Spaces(MaxVisualLength + 1, L' ');
+	const string_view Padding{ Spaces };
+
+	for (const auto& [Item, VisualLength]: std::views::zip(Data, VisualLengths))
 	{
-		return std::max(Value, i.Name.size());
-	});
+		if (Item.Flags & LIF_SEPARATOR || !Item.AccelKey) continue;
 
-	for (const auto& [Item, Str]: zip(MenuItems, Result))
-	{
-		if (Item.Flags & LIF_SEPARATOR || !Item.AccelKey)
-			continue;
+		const auto AccelKeyText{ KeyToLocalizedText(Item.AccelKey) };
+		if (AccelKeyText.empty()) continue;
 
-		const auto Key = KeyToLocalizedText(Item.AccelKey);
-		const auto Hl = HiStrlen(Item.Name) != visual_string_length(Item.Name);
-		Str = fit_to_left(Item.Name, MaxLength + (Hl? 2 : 1)) + Key;
-		Item.Name = Str;
+		append(Item.Name, Padding.substr(0, Padding.size() - VisualLength), AccelKeyText);
 	}
-
-	return Result;
 }
 
 int VMenu::GetNaturalMenuWidth() const
@@ -3585,8 +3606,12 @@ int VMenu::CalculateTextAreaWidth() const
 
 int VMenu::GetItemVisualLength(const menu_item_ex& Item) const
 {
-	const auto ItemText{ get_item_text(Item) };
-	return static_cast<int>(CheckFlags(VMENU_SHOWAMPERSAND) ? visual_string_length(ItemText) : HiStrlen(ItemText));
+	return get_item_visual_length(Item, CheckFlags(VMENU_SHOWAMPERSAND));
+}
+
+int VMenu::SafeGetItemAnnotationStart(const menu_item_ex& Item) const
+{
+	return m_ItemAnnotationProvider ? m_ItemAnnotationProvider(Item).start_or(0) : 0;
 }
 
 #ifdef ENABLE_TESTS
@@ -3697,7 +3722,7 @@ TEST_CASE("markup.highlight")
 		const auto Markup{ markup_highlight(TestDataPoint.Text, TestDataPoint.Highlight) };
 		REQUIRE(Markup.size() == TestDataPoint.Markup.size());
 
-		for (const auto [Actual, Expected] : zip(Markup, TestDataPoint.Markup))
+		for (const auto& [Actual, Expected]: std::views::zip(Markup, TestDataPoint.Markup))
 		{
 			REQUIRE(Check(TestDataPoint.Text, Actual, Expected));
 		}
@@ -3717,6 +3742,7 @@ TEST_CASE("item.hpos.limits")
 	}
 	TestDataPoints[]
 	{
+		{  0, 5, { {  0, 5 }, {  0, 5 }, {  0, 0 } } },
 		{  1, 5, { {  0, 4 }, {  0, 4 }, {  0, 0 } } },
 		{  3, 5, { { -2, 4 }, {  0, 2 }, {  0, 0 } } },
 		{  5, 5, { { -4, 4 }, {  0, 0 }, {  0, 0 } } },

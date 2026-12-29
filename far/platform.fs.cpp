@@ -40,7 +40,6 @@ THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include "drivemix.hpp"
 #include "elevation.hpp"
 #include "flink.hpp"
-#include "imports.hpp"
 #include "pathmix.hpp"
 #include "string_utils.hpp"
 #include "strmix.hpp"
@@ -51,13 +50,13 @@ THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 // Platform:
 #include "platform.hpp"
+#include "platform.imports.hpp"
 #include "platform.reg.hpp"
 #include "platform.version.hpp"
 
 // Common:
 #include "common.hpp"
 #include "common/algorithm.hpp"
-#include "common/scope_exit.hpp"
 #include "common/uuid.hpp"
 
 // External:
@@ -616,24 +615,27 @@ namespace os::fs
 		if (!Handle->Object.Open(FileName, 0, file_share_all, nullptr, OPEN_EXISTING))
 			return nullptr;
 
-		// for network paths buffer size must be <= 64k
-		// we double it in a first loop, so starting value is 32k
-		size_t BufferSize = 32768;
-		auto Result = STATUS_UNSUCCESSFUL;
-		do
-		{
-			BufferSize *= 2;
-			Handle->BufferBase.reset(BufferSize);
-			// sometimes for directories NtQueryInformationFile returns STATUS_SUCCESS but doesn't fill the buffer
-			auto& StreamInfo = edit_as<FILE_STREAM_INFORMATION>(Handle->BufferBase.data());
-			StreamInfo.StreamNameLength = 0;
-			// BUGBUG check result
-			(void)Handle->Object.NtQueryInformationFile(Handle->BufferBase.data(), Handle->BufferBase.size(), FileStreamInformation, &Result);
-		}
-		while (any_of(Result, STATUS_INFO_LENGTH_MISMATCH, STATUS_BUFFER_OVERFLOW, STATUS_BUFFER_TOO_SMALL));
+		const auto ReasonableSize = 1024;
+		Handle->BufferBase.reset(ReasonableSize);
 
-		if (!NT_SUCCESS(Result))
-			return nullptr;
+		for(;;)
+		{
+			// sometimes for directories NtQueryInformationFile returns STATUS_SUCCESS but doesn't fill the buffer
+			edit_as<FILE_STREAM_INFORMATION>(Handle->BufferBase.data()).StreamNameLength = 0;
+
+			NTSTATUS Result;
+			if (Handle->Object.NtQueryInformationFile(Handle->BufferBase.data(), Handle->BufferBase.size(), FileStreamInformation, &Result))
+				break;
+
+			if (!os::detail::is_buffer_too_small(Result))
+			{
+				LOGWARNING(L"NtQueryInformationFile(): {}"sv, format_ntstatus(Result));
+				Handle->BufferBase.reset();
+				return nullptr;
+			}
+
+			Handle->BufferBase.reset(grow_exp(Handle->BufferBase.size(), {}));
+		}
 
 		const auto& StreamInfo = view_as<FILE_STREAM_INFORMATION>(Handle->BufferBase.data());
 		Handle->NextOffset = StreamInfo.NextEntryOffset;
@@ -713,55 +715,43 @@ namespace os::fs
 
 	enum_devices::enum_devices(string_view const Object)
 	{
-		m_Object.Buffer = const_cast<wchar_t*>(Object.data());
-		m_Object.Length = m_Object.MaximumLength = static_cast<USHORT>(Object.size() * sizeof(wchar_t));
+		m_Object = os::detail::make_readonly_unicode_string(Object);
 
 		OBJECT_ATTRIBUTES Attributes;
 		InitializeObjectAttributes(&Attributes, &m_Object, 0, nullptr, nullptr)
 
-		if (!NT_SUCCESS(imports.NtOpenDirectoryObject(&ptr_setter(m_Handle), GENERIC_READ, &Attributes)))
+		if (const auto Result = imports.NtOpenDirectoryObject(std::out_ptr(m_Handle), GENERIC_READ, &Attributes); !NT_SUCCESS(Result))
+		{
+			LOGWARNING(L"NtOpenDirectoryObject({}): {}"sv, Object, format_ntstatus(Result));
 			return;
+		}
 
 		m_Buffer.reset(32 * 1024);
 	}
 
-	bool enum_devices::get(bool Reset, string_view& Value) const
+	bool enum_devices::get(bool const Reset, string_view& Value) const
 	{
 		if (!m_Handle)
 			return false;
 
-		if (Reset)
-			m_Index.reset();
-
-		auto RestartScan = Reset;
-
-		const auto fill = [&]
-		{
-			ULONG Size;
-			if (!NT_SUCCESS(imports.NtQueryDirectoryObject(m_Handle.native_handle(), m_Buffer.data(), static_cast<ULONG>(m_Buffer.size()), false, RestartScan, &m_Context, &Size)))
-				return false;
-
-			RestartScan = false;
-			m_Index = 0;
-			return true;
-		};
-
-		if (!m_Index)
-		{
-			if (!fill())
-				return false;
-		}
-
 		const auto Entries = std::bit_cast<OBJECT_DIRECTORY_INFORMATION const*>(m_Buffer.data());
 
-		if (!Entries[*m_Index].Name.Length)
+		if (Reset || !Entries[*m_Index].Name.Length)
 		{
 			m_Index.reset();
-			if (!fill())
+
+			if (const auto Result = imports.NtQueryDirectoryObject(m_Handle.native_handle(), m_Buffer.data(), static_cast<ULONG>(m_Buffer.size()), false, Reset, &m_Context, {}); !NT_SUCCESS(Result))
+			{
+				if (Result != STATUS_NO_MORE_ENTRIES)
+					LOGWARNING(L"NtQueryDirectoryObject(): {}"sv, format_ntstatus(Result));
+
 				return false;
+			}
+
+			m_Index = 0;
 		}
 
-		Value = { Entries[*m_Index].Name.Buffer, Entries[*m_Index].Name.Length / sizeof(wchar_t) };
+		Value = os::detail::make_string_view(Entries[*m_Index].Name);
 		++*m_Index;
 
 		return true;
@@ -1007,9 +997,7 @@ namespace os::fs
 		UNICODE_STRING NameString;
 		if (!FileName.empty())
 		{
-			NameString.Buffer = const_cast<wchar_t*>(FileName.data());
-			NameString.Length = static_cast<USHORT>(FileName.size() * sizeof(wchar_t));
-			NameString.MaximumLength = NameString.Length;
+			NameString = os::detail::make_readonly_unicode_string(FileName);
 			pNameString = &NameString;
 		}
 		const auto di = static_cast<FILE_ID_BOTH_DIR_INFORMATION*>(FileInformation);
@@ -1033,9 +1021,8 @@ namespace os::fs
 		set_last_error_from_ntstatus(Result);
 
 		if (Status)
-		{
 			*Status = Result;
-		}
+
 		return NT_SUCCESS(Result);
 	}
 
@@ -1044,25 +1031,26 @@ namespace os::fs
 		// https://docs.microsoft.com/en-us/windows-hardware/drivers/ddi/content/ntifs/nf-ntifs-obquerynamestring
 		// A reasonable size for the buffer to accommodate most object names is 1024 bytes.
 		const auto ReasonableSize = 1024;
-		block_ptr<OBJECT_NAME_INFORMATION, ReasonableSize> oni(ReasonableSize);
-		ULONG ReturnLength;
+		block_ptr<OBJECT_NAME_INFORMATION, ReasonableSize> Buffer(ReasonableSize);
 
-		const auto QueryObject = [&]
+		for (;;)
 		{
-			return imports.NtQueryObject(hFile, ObjectNameInformation, oni.data(), static_cast<unsigned long>(oni.size()), &ReturnLength);
-		};
+			ULONG ReturnSize{};
+			const auto Result = imports.NtQueryObject(hFile, ObjectNameInformation, Buffer.data(), static_cast<unsigned long>(Buffer.size()), &ReturnSize);
+			if (NT_SUCCESS(Result))
+				break;
 
-		auto Result = QueryObject();
-		if (any_of(Result, STATUS_INFO_LENGTH_MISMATCH, STATUS_BUFFER_OVERFLOW, STATUS_BUFFER_TOO_SMALL))
-		{
-			oni.reset(ReturnLength);
-			Result = QueryObject();
+			if (!os::detail::is_buffer_too_small(Result))
+			{
+				LOGWARNING(L"NtQueryObject(): {}"sv, format_ntstatus(Result));
+				Buffer.reset();
+				return false;
+			}
+
+			Buffer.reset(ReturnSize? ReturnSize : grow_exp(Buffer.size(), {}));
 		}
 
-		if (!NT_SUCCESS(Result))
-			return false;
-
-		ObjectName.assign(oni->Name.Buffer, oni->Name.Length / sizeof(wchar_t));
+		ObjectName = os::detail::make_string_view(Buffer->Name);
 		return true;
 	}
 
@@ -1587,38 +1575,38 @@ WARNING_POP()
 
 		const auto KernelDevicePath = kernel_path(DevicePath);
 
-		UNICODE_STRING ObjName;
-		ObjName.Length = ObjName.MaximumLength = static_cast<USHORT>(KernelDevicePath.size() * sizeof(wchar_t));
-		ObjName.Buffer = const_cast<wchar_t*>(KernelDevicePath.data());
+		auto ObjName = os::detail::make_readonly_unicode_string(KernelDevicePath);
 
 		OBJECT_ATTRIBUTES ObjAttrs;
 		InitializeObjectAttributes(&ObjAttrs, &ObjName, 0, nullptr, nullptr)
 
 		nt_handle SymLink;
-		if (!NT_SUCCESS(imports.NtOpenSymbolicLinkObject(&ptr_setter(SymLink), GENERIC_READ, &ObjAttrs)))
+		if (!NT_SUCCESS(imports.NtOpenSymbolicLinkObject(std::out_ptr(SymLink), GENERIC_READ, &ObjAttrs)))
 			return false;
 
-		wchar_t_ptr Buffer(1024);
+		const auto ReasonableSize = 1024;
+		wchar_t_ptr Buffer(ReasonableSize);
 		UNICODE_STRING LinkTarget;
-		ULONG ReturnLength;
 
-		const auto QuerySymbolicLinkObject = [&]
+		for (;;)
 		{
 			LinkTarget = { 0, static_cast<USHORT>(Buffer.size() * sizeof(wchar_t)), Buffer.data() };
-			return imports.NtQuerySymbolicLinkObject(SymLink.native_handle(), &LinkTarget, &ReturnLength);
-		};
+			ULONG ReturnSize{};
+			const auto Result = imports.NtQuerySymbolicLinkObject(SymLink.native_handle(), &LinkTarget, &ReturnSize);
+			if (NT_SUCCESS(Result))
+				break;
 
-		auto Result = QuerySymbolicLinkObject();
-		if (any_of(Result, STATUS_INFO_LENGTH_MISMATCH, STATUS_BUFFER_OVERFLOW, STATUS_BUFFER_TOO_SMALL))
-		{
-			Buffer.reset(ReturnLength / sizeof(wchar_t));
-			Result = QuerySymbolicLinkObject();
+			if (!os::detail::is_buffer_too_small(Result))
+			{
+				LOGWARNING(L"NtQuerySymbolicLinkObject(): {}"sv, format_ntstatus(Result));
+				Buffer.reset();
+				return false;
+			}
+
+			Buffer.reset(ReturnSize? ReturnSize / sizeof(wchar_t) : grow_exp(Buffer.size(), {}));
 		}
 
-		if (!NT_SUCCESS(Result))
-			return false;
-
-		TargetDevicePath.assign(LinkTarget.Buffer, LinkTarget.Length / sizeof(wchar_t));
+		TargetDevicePath = os::detail::make_string_view(LinkTarget);
 		return true;
 	}
 
@@ -1747,7 +1735,7 @@ WARNING_POP()
 		bool detach_virtual_disk(const wchar_t* Object, VIRTUAL_STORAGE_TYPE& VirtualStorageType)
 		{
 			handle Handle;
-			DWORD Result = imports.OpenVirtualDisk(&VirtualStorageType, Object, VIRTUAL_DISK_ACCESS_DETACH, OPEN_VIRTUAL_DISK_FLAG_NONE, nullptr, &ptr_setter(Handle));
+			DWORD Result = imports.OpenVirtualDisk(&VirtualStorageType, Object, VIRTUAL_DISK_ACCESS_DETACH, OPEN_VIRTUAL_DISK_FLAG_NONE, nullptr, std::out_ptr(Handle));
 			if (Result != ERROR_SUCCESS)
 			{
 				SetLastError(Result);
@@ -1787,106 +1775,6 @@ WARNING_POP()
 		bool set_file_encryption(const wchar_t* FileName, bool Encrypt)
 		{
 			return (Encrypt? ::EncryptFile(FileName) : ::DecryptFile(FileName, 0)) != FALSE;
-		}
-
-		security::descriptor get_file_security(const wchar_t* Object, SECURITY_INFORMATION RequestedInformation)
-		{
-			security::descriptor Descriptor;
-
-			if (const auto Result = GetNamedSecurityInfo(
-				Object,
-				SE_FILE_OBJECT,
-				RequestedInformation,
-				{},
-				{},
-				{},
-				{},
-				std::bit_cast<PSECURITY_DESCRIPTOR*>(&ptr_setter(Descriptor)
-				)
-			); Result != ERROR_SUCCESS)
-				SetLastError(Result);
-
-			return Descriptor;
-		}
-
-		bool set_file_security(const wchar_t* Object, SECURITY_INFORMATION RequestedInformation, SECURITY_DESCRIPTOR* SecurityDescriptor)
-		{
-			SECURITY_DESCRIPTOR_CONTROL Control;
-			DWORD Revision;
-			if (!GetSecurityDescriptorControl(SecurityDescriptor, &Control, &Revision))
-				return false;
-
-			BOOL Defaulted;
-
-			PSID Owner{};
-			if (!GetSecurityDescriptorOwner(SecurityDescriptor, &Owner, &Defaulted))
-				return false;
-
-			PSID Group{};
-			if (!GetSecurityDescriptorGroup(SecurityDescriptor, &Group, &Defaulted))
-				return false;
-
-			BOOL Present;
-
-			PACL Dacl{};
-			if (!GetSecurityDescriptorDacl(SecurityDescriptor, &Present, &Dacl, &Defaulted))
-				return false;
-
-			PACL Sacl{};
-			if (!GetSecurityDescriptorSacl(SecurityDescriptor, &Present, &Sacl, &Defaulted))
-				return false;
-
-			if (RequestedInformation & DACL_SECURITY_INFORMATION)
-			{
-				RequestedInformation |= Control & SE_DACL_PROTECTED?
-					PROTECTED_DACL_SECURITY_INFORMATION :
-					UNPROTECTED_DACL_SECURITY_INFORMATION;
-			}
-			if (RequestedInformation & SACL_SECURITY_INFORMATION)
-			{
-				RequestedInformation |= Control & SE_SACL_PROTECTED?
-					PROTECTED_SACL_SECURITY_INFORMATION :
-					UNPROTECTED_SACL_SECURITY_INFORMATION;
-			}
-
-			if (const auto Result = SetNamedSecurityInfo(
-				const_cast<wchar_t*>(Object),
-				SE_FILE_OBJECT,
-				RequestedInformation,
-				Owner,
-				Group,
-				Dacl,
-				Sacl
-			); Result != ERROR_SUCCESS)
-			{
-				SetLastError(Result);
-				return false;
-			}
-
-			return true;
-		}
-
-		bool reset_file_security(const wchar_t* Object)
-		{
-			ACL EmptyAcl{};
-			if (!InitializeAcl(&EmptyAcl, sizeof(EmptyAcl), ACL_REVISION))
-				return false;
-
-			if (const auto Result = SetNamedSecurityInfo(
-				const_cast<wchar_t*>(Object),
-				SE_FILE_OBJECT,
-				DACL_SECURITY_INFORMATION | UNPROTECTED_DACL_SECURITY_INFORMATION,
-				{},
-				{},
-				&EmptyAcl,
-				{}
-			); Result != ERROR_SUCCESS)
-			{
-				SetLastError(Result);
-				return false;
-			}
-
-			return true;
 		}
 
 		bool move_to_recycle_bin(string_view const Object)
@@ -2419,40 +2307,27 @@ WARNING_POP()
 
 	security::descriptor get_file_security(const string_view Object, const SECURITY_INFORMATION RequestedInformation)
 	{
-		const auto NtObject = nt_path(Object);
+		return security::get_security(nt_path(Object), SE_FILE_OBJECT, RequestedInformation);
+	}
 
-		if (auto Result = low::get_file_security(NtObject.c_str(), RequestedInformation))
-			return Result;
-
-		if (ElevationRequired(ELEVATION_READ_REQUEST))
-			return elevation::instance().get_file_security(NtObject, RequestedInformation);
-
-		return {};
+	bool get_file_owner(string_view const Object, string const& Computer, string& Owner)
+	{
+		return security::get_owner(nt_path(Object), SE_FILE_OBJECT, Computer, Owner);
 	}
 
 	bool set_file_security(const string_view Object, const SECURITY_INFORMATION RequestedInformation, const security::descriptor& SecurityDescriptor)
 	{
-		const auto NtObject = nt_path(Object);
+		return security::set_security(nt_path(Object), SE_FILE_OBJECT, RequestedInformation, SecurityDescriptor);
+	}
 
-		if (low::set_file_security(NtObject.c_str(), RequestedInformation, SecurityDescriptor.get()))
-			return true;
-
-		if (ElevationRequired(ELEVATION_MODIFY_REQUEST))
-			return elevation::instance().set_file_security(NtObject, RequestedInformation, SecurityDescriptor);
-
-		return false;
+	bool set_file_owner(string_view const Object, string const& Computer, string const& Owner)
+	{
+		return security::set_owner(nt_path(Object), SE_FILE_OBJECT, Computer, Owner);
 	}
 
 	bool reset_file_security(string_view const Object)
 	{
-		const auto NtObject = nt_path(Object);
-		if (low::reset_file_security(NtObject.c_str()))
-			return true;
-
-		if (ElevationRequired(ELEVATION_MODIFY_REQUEST))
-			return elevation::instance().reset_file_security(NtObject);
-
-		return false;
+		return security::reset_security(nt_path(Object), SE_FILE_OBJECT);
 	}
 
 	bool move_to_recycle_bin(string_view const Object)
@@ -2656,6 +2531,26 @@ WARNING_POP()
 		}();
 
 		return AllowedDrivesMask;
+	}
+
+	bool is_valid_path_char(wchar_t const Char)
+	{
+		switch (Char)
+		{
+		case L'"':
+		case L'*':
+		case L'/':
+		case L':':
+		case L'<':
+		case L'>':
+		case L'?':
+		case L'\\':
+		case L'|':
+			return false;
+
+		default:
+			return Char >= L' ';
+		}
 	}
 }
 

@@ -56,7 +56,6 @@ THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include "common/function_ref.hpp"
 #include "common/scope_exit.hpp"
 #include "common/string_utils.hpp"
-#include "common/uuid.hpp"
 
 // External:
 #include "format.hpp"
@@ -120,7 +119,7 @@ namespace
 	{
 		// These are errors that typically only the user can fix.
 		// No point in recording dumps, creating bug_report etc., just show them the message.
-		switch (ErrorCode)
+		switch (extract_integer<uint8_t, 0>(ErrorCode))
 		{
 		case SQLITE_PERM:        // Access permission denied
 		case SQLITE_NOMEM:       // A malloc() failed
@@ -175,35 +174,32 @@ namespace
 		}
 	}
 
-	struct sqlite_version
+	class sqlite_version
 	{
-		constexpr explicit(false) sqlite_version(int const VersionNumber):
-			major(VersionNumber / 1000000),
-			minor(VersionNumber / 1000 % 1000),
-			patch(VersionNumber % 1000)
+	public:
+		constexpr explicit sqlite_version(int const VersionNumber):
+			m_VersionNumber(VersionNumber)
 		{
 		}
 
-		constexpr sqlite_version(unsigned const Major, unsigned const Minor, unsigned const Patch):
-			major(Major),
-			minor(Minor),
-			patch(Patch)
+		constexpr sqlite_version(uint16_t const Major, uint16_t const Minor, uint16_t const Patch):
+			sqlite_version(Major * 1000000 + Minor * 1000 + Patch)
 		{
-		}
-
-		constexpr explicit(false) operator int() const
-		{
-			return major * 1000000 + minor * 1000 + patch;
 		}
 
 		string to_string() const
 		{
-			return far::format(L"{}.{}.{}"sv, major, minor, patch);
+			return far::format(L"{}.{}.{}"sv,
+				m_VersionNumber / 1000000,
+				m_VersionNumber / 1000 % 1000,
+				m_VersionNumber % 1000
+			);
 		}
 
-		unsigned major;
-		unsigned minor;
-		unsigned patch;
+		constexpr auto operator<=>(sqlite_version const&) const = default;
+
+	private:
+		uint32_t m_VersionNumber;
 	};
 
 	SCOPED_ACTION(components::component)([]
@@ -246,13 +242,8 @@ bool far_sqlite_exception::is_constraint_unique() const
 static void check_version()
 {
 	sqlite_version constexpr
-		ApiVersion { SQLITE_VERSION_NUMBER },
-		MinVersion
-		{
-			3,
-			52,
-			0
-		};
+		ApiVersion{ SQLITE_VERSION_NUMBER },
+		MinVersion{ 3, 52, 0 };
 
 	static_assert(ApiVersion >= MinVersion);
 
@@ -279,20 +270,17 @@ void SQLiteDb::library_load()
 {
 	check_version();
 
-	sqlite::sqlite3_config(SQLITE_CONFIG_LOG, sqlite_log, nullptr);
+	if (const auto Result = sqlite::sqlite3_config(SQLITE_CONFIG_LOG, sqlite_log, nullptr); Result != SQLITE_OK)
+		LOGWARNING(L"sqlite3_config(SQLITE_CONFIG_LOG): {}"sv, GetErrorString(Result));
 
 	if (const auto Result = sqlite::sqlite3_initialize(); Result != SQLITE_OK)
-	{
 		LOGERROR(L"sqlite3_initialize(): {}"sv, GetErrorString(Result));
-	}
 }
 
 void SQLiteDb::library_free()
 {
 	if (const auto Result = sqlite::sqlite3_shutdown(); Result != SQLITE_OK)
-	{
 		LOGERROR(L"sqlite3_shutdown(): {}"sv, GetErrorString(Result));
-	}
 }
 
 void SQLiteDb::SQLiteStmt::stmt_deleter::operator()(sqlite::sqlite3_stmt* Object) const noexcept
@@ -381,7 +369,7 @@ void SQLiteDb::SQLiteStmt::BindImpl(string_view const Value) const
 	invoke(db(), [&]
 	{
 		const auto ValueUtf8 = encoding::utf8::get_bytes(Value);
-		return sqlite::sqlite3_bind_text64(m_Stmt.get(), ++m_Param, NullToEmpty(ValueUtf8.data()), static_cast<int>(ValueUtf8.size()), sqlite::transient_destructor, SQLITE_UTF8_ZT) == SQLITE_OK;
+		return sqlite::sqlite3_bind_text64(m_Stmt.get(), ++m_Param, NullToEmpty(ValueUtf8.data()), ValueUtf8.size(), sqlite::transient_destructor, SQLITE_UTF8_ZT) == SQLITE_OK;
 	},
 	sql());
 }
@@ -390,7 +378,7 @@ void SQLiteDb::SQLiteStmt::BindImpl(bytes_view const Value) const
 {
 	invoke(db(), [&]
 	{
-		return sqlite::sqlite3_bind_blob(m_Stmt.get(), ++m_Param, Value.data(), static_cast<int>(Value.size()), sqlite::transient_destructor) == SQLITE_OK;
+		return sqlite::sqlite3_bind_blob64(m_Stmt.get(), ++m_Param, Value.data(), Value.size(), sqlite::transient_destructor) == SQLITE_OK;
 	},
 	sql());
 }
@@ -510,7 +498,7 @@ public:
 
 		for (;;)
 		{
-			const auto Result = sqlite::sqlite3_open_v2(encoding::utf8::get_bytes(Name).c_str(), &ptr_setter(Db), Writable? SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE : SQLITE_OPEN_READONLY, nullptr);
+			const auto Result = sqlite::sqlite3_open_v2(encoding::utf8::get_bytes(Name).c_str(), std::out_ptr(Db), Writable? SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE : SQLITE_OPEN_READONLY, nullptr);
 			if (Result == SQLITE_OK)
 				break;
 
@@ -664,15 +652,6 @@ unsigned long long SQLiteDb::LastInsertRowID() const
 	return sqlite::sqlite3_last_insert_rowid(m_Db.get());
 }
 
-void SQLiteDb::Close()
-{
-	// https://www.sqlite.org/c3ref/close.html
-	// If the database connection is associated with unfinalized prepared statements or unfinished sqlite3_backup objects
-	// then sqlite3_close() will leave the database connection open and return SQLITE_BUSY.
-	m_Statements.clear();
-	m_Db.reset();
-}
-
 void SQLiteDb::SetWALJournalingMode() const
 {
 	Exec("PRAGMA journal_mode = WAL;"sv);
@@ -784,3 +763,29 @@ void SQLiteDb::add_numeric_collation() const
 {
 	create_combined_collation(m_Db.get(), "numeric", &string_sort::ordinal::compare_numeric);
 }
+
+#ifdef ENABLE_TESTS
+
+#include "testing.hpp"
+
+TEST_CASE("sqlite.version")
+{
+	sqlite_version constexpr
+		v0(0),
+		v1(4, 31, 3),
+		v2(5, 1, 2),
+		v3(2147483647),
+		v4(2147, 483, 647);
+
+	STATIC_REQUIRE(v1 > v0);
+	STATIC_REQUIRE(v2 > v1);
+	STATIC_REQUIRE(v3 > v2);
+	STATIC_REQUIRE(v4 == v3);
+
+	REQUIRE(v0.to_string() == L"0.0.0"sv);
+	REQUIRE(v1.to_string() == L"4.31.3"sv);
+	REQUIRE(v2.to_string() == L"5.1.2"sv);
+	REQUIRE(v3.to_string() == L"2147.483.647"sv);
+	REQUIRE(v4.to_string() == L"2147.483.647"sv);
+}
+#endif

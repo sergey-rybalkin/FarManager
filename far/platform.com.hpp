@@ -38,7 +38,6 @@ THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 // Platform:
 
 // Common:
-#include "common/function_ref.hpp"
 #include "common/preprocessor.hpp"
 #include "common/source_location.hpp"
 
@@ -81,6 +80,18 @@ namespace os::com
 		{
 			void operator()(const void* Object) const;
 		};
+
+		class check_result
+		{
+		public:
+			explicit check_result(string_view CallableName, source_location const& Location = source_location::current());
+
+			HRESULT operator%(HRESULT Result) const;
+
+		private:
+			string_view m_CallableName;
+			source_location m_Location;
+		};
 	}
 
 	template<typename T>
@@ -98,10 +109,8 @@ namespace os::com
 		}
 	};
 
-	HRESULT invoke(function_ref<HRESULT()> Callable, string_view CallableName, source_location const& Location = source_location::current());
-
-#define COM_INVOKE(Function, Args) \
-	os::com::invoke([&]{ return Function Args; }, WIDE_SV_LITERAL(Function))
+#define COM_INVOKE(Function) \
+	os::com::detail::check_result{WIDE_SV_LITERAL(Function)} % Function // (Args);
 
 	string get_shell_name(string_view Path);
 

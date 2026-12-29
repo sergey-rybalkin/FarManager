@@ -320,9 +320,9 @@ static_assert(MCODE_V_MENU_HORIZONTALALIGNMENT == 0x80845); // Menu.HorizontalAl
 // для диалога назначения клавиши
 struct DlgParam
 {
-	unsigned long long Flags;
-	DWORD Key;
-	bool Changed;
+	unsigned long long Flags = 0;
+	DWORD Key = 0;
+	bool Edited = false;
 };
 
 static const wchar_t* GetMacroLanguage(FARKEYMACROFLAGS Flags)
@@ -493,8 +493,8 @@ void KeyMacro::RestoreMacroChar() const
 struct GetMacroData
 {
 	FARMACROAREA Area;
-	const wchar_t *Code;
-	const wchar_t *Description;
+	string Code;
+	string Description;
 	MACROFLAGS_MFLAGS Flags;
 	bool IsKeyboardMacro;
 };
@@ -516,13 +516,6 @@ static bool LM_GetMacro(GetMacroData* Data, FARMACROAREA Area, const string& Tex
 		return true;
 	}
 	return false;
-}
-
-bool KeyMacro::MacroExists(int Key, FARMACROAREA Area, bool UseCommon)
-{
-	GetMacroData dummy;
-	const auto KeyName = KeyToText(Key);
-	return !KeyName.empty() && LM_GetMacro(&dummy, Area, KeyName, UseCommon);
 }
 
 static void LM_ProcessRecordedMacro(FARMACROAREA Area, const string& TextKey, const string& Code,
@@ -599,25 +592,25 @@ bool KeyMacro::ProcessEvent(const FAR_INPUT_RECORD *Rec)
 	{
 		if (ctrldot||ctrlshiftdot) // признак конца записи?
 		{
-			m_InternalInput=1;
-			DlgParam Param {0,0,false};
-			bool AssignRet = AssignMacroKey(&Param);
+			SuspendMacros(true);
+			SCOPE_EXIT{ SuspendMacros(false); };
+			DlgParam Param;
+			Param.Flags |= (m_Recording == MACROSTATE_RECORDING) ? MFLAGS_NOSENDKEYSTOPLUGINS : MFLAGS_NONE;
+			bool Assigned = AssignMacroKey(&Param);
 
-			if (AssignRet && !Param.Changed && !m_RecCode.empty())
+			if (Assigned && !Param.Edited && !m_RecCode.empty())
 			{
 				m_RecCode = concat(L"Keys(\""sv, m_RecCode, L"\")"sv);
 				// добавим проверку на удаление
 				// если удаляем или был вызван диалог изменения, то не нужно выдавать диалог настройки.
-				if (ctrlshiftdot && !GetMacroSettings(Param.Key, Param.Flags))
+				if (ctrlshiftdot)
 				{
-					AssignRet = false;
+					Assigned = GetMacroSettings(Param.Key, Param.Flags, m_RecCode, m_RecDescription);
 				}
 			}
-			m_InternalInput=0;
-			if (AssignRet)
+			if (Assigned)
 			{
 				const auto strKey = KeyToText(Param.Key);
-				Param.Flags |= m_Recording == MACROSTATE_RECORDING_COMMON? MFLAGS_NONE : MFLAGS_NOSENDKEYSTOPLUGINS;
 				LM_ProcessRecordedMacro(m_StartArea, strKey, m_RecCode, Param.Flags, m_RecDescription);
 				if (Global->Opt->AutoSaveSetup)
 					SaveMacros();
@@ -841,15 +834,15 @@ void KeyMacro::RunStartMacro()
 	if (!IsRunStartMacro && !IsInside)
 	{
 		IsInside = true;
+		SCOPE_EXIT{ IsInside = false; };
 		OpenMacroPluginInfo info{ MCT_RUNSTARTMACRO };
 		IsRunStartMacro = CallMacroPlugin(&info);
-		IsInside = false;
 	}
 }
 
 bool KeyMacro::AddMacro(const UUID& PluginId, const MacroAddMacroV1* Data)
 {
-	if (!(Data->Area >= 0 && (Data->Area < MACROAREA_LAST || Data->Area == MACROAREA_COMMON)))
+	if (!(Data && Data->Area >= 0 && (Data->Area < MACROAREA_LAST || Data->Area == MACROAREA_COMMON)))
 		return false;
 
 	const auto KeyText = InputRecordToText(&Data->AKey);
@@ -920,19 +913,21 @@ bool KeyMacro::IsMacroDialog(window_ptr const& Window)
 
 static bool CheckEditSelected(FARMACROAREA Area, unsigned long long CurFlags)
 {
-	if (Area==MACROAREA_EDITOR || Area==MACROAREA_DIALOG || Area==MACROAREA_VIEWER || (Area==MACROAREA_SHELL&&Global->CtrlObject->CmdLine()->IsVisible()))
+	bool IsCmdLine = (Area == MACROAREA_SHELL) && Global->CtrlObject->CmdLine() && Global->CtrlObject->CmdLine()->IsVisible();
+	if (Area==MACROAREA_EDITOR || Area==MACROAREA_DIALOG || Area==MACROAREA_VIEWER || IsCmdLine)
 	{
-		const auto NeedType = Area == MACROAREA_EDITOR?windowtype_editor:(Area == MACROAREA_VIEWER?windowtype_viewer:(Area == MACROAREA_DIALOG?windowtype_dialog:windowtype_panels));
+		const auto NeedType =
+				(Area == MACROAREA_EDITOR) ? windowtype_editor :
+				(Area == MACROAREA_VIEWER) ? windowtype_viewer :
+				(Area == MACROAREA_DIALOG) ? windowtype_dialog : windowtype_panels;
+
 		const auto CurrentWindow = Global->WindowManager->GetCurrentWindow();
 
 		if (CurrentWindow && CurrentWindow->GetType()==NeedType)
 		{
-			int CurSelected;
-
-			if (Area==MACROAREA_SHELL && Global->CtrlObject->CmdLine()->IsVisible())
-				CurSelected = static_cast<int>(Global->CtrlObject->CmdLine()->VMProcess(MCODE_C_SELECTED));
-			else
-				CurSelected = static_cast<int>(CurrentWindow->VMProcess(MCODE_C_SELECTED));
+			auto CurSelected = IsCmdLine
+					? Global->CtrlObject->CmdLine()->VMProcess(MCODE_C_SELECTED)
+					: CurrentWindow->VMProcess(MCODE_C_SELECTED);
 
 			if ((CurFlags&MFLAGS_EDITSELECTION && !CurSelected) || (CurFlags&MFLAGS_EDITNOSELECTION && CurSelected))
 				return false;
@@ -1031,14 +1026,14 @@ bool CheckAll(FARMACROAREA Area, MACROFLAGS_MFLAGS CurFlags)
 	return CheckEditSelected(Area, CurFlags);
 }
 
-static int Set3State(DWORD Flags,DWORD Chk1,DWORD Chk2)
+static int Set3State(MACROFLAGS_MFLAGS Flags, MACROFLAGS_MFLAGS Chk1, MACROFLAGS_MFLAGS Chk2)
 {
 	bool b1 = (Flags & Chk1) != 0;
 	bool b2 = (Flags & Chk2) != 0;
 	return b1==b2 ? 2 : b1 ? 1 : 0;
 }
 
-static DWORD Get3State(int Selected,DWORD Chk1,DWORD Chk2)
+static MACROFLAGS_MFLAGS Get3State(int Selected, MACROFLAGS_MFLAGS Chk1, MACROFLAGS_MFLAGS Chk2)
 {
 	return Selected==2 ? 0 : Selected==0 ? Chk1 : Chk2;
 }
@@ -1088,13 +1083,13 @@ intptr_t KeyMacro::ParamMacroDlgProc(Dialog* Dlg,intptr_t Msg,intptr_t Param1,vo
 
 			if (Param1==MS_BUTTON_OK)
 			{
-				const auto Sequence = std::bit_cast<const wchar_t*>(Dlg->SendMessage(DM_GETCONSTTEXTPTR, MS_EDIT_SEQUENCE, nullptr));
-				if (*Sequence)
+				const auto Sequence = get_dialog_item_text(Dlg, MS_EDIT_SEQUENCE);
+				if (!Sequence.empty())
 				{
-					if (ParseMacroString(Sequence,KMFLAGS_LUA,true))
+					if (ParseMacroString(Sequence.data(), KMFLAGS_LUA, true)) // data is ok here
 					{
 						m_RecCode=Sequence;
-						m_RecDescription = std::bit_cast<const wchar_t*>(Dlg->SendMessage(DM_GETCONSTTEXTPTR, MS_EDIT_DESCR, nullptr));
+						m_RecDescription = get_dialog_item_text(Dlg, MS_EDIT_DESCR);
 						return TRUE;
 					}
 				}
@@ -1202,8 +1197,8 @@ bool KeyMacro::GetMacroSettings(int Key, unsigned long long& Flags, string_view 
 
 	MacroSettingsDlg[MS_CHECKBOX_CMDLINE].Selected=Set3State(Flags,MFLAGS_EMPTYCOMMANDLINE,MFLAGS_NOTEMPTYCOMMANDLINE);
 	MacroSettingsDlg[MS_CHECKBOX_SELBLOCK].Selected=Set3State(Flags,MFLAGS_EDITSELECTION,MFLAGS_EDITNOSELECTION);
-	MacroSettingsDlg[MS_EDIT_SEQUENCE].strData = Src.empty()? m_RecCode : Src;
-	MacroSettingsDlg[MS_EDIT_DESCR].strData = Descr.empty()? m_RecDescription : Descr;
+	MacroSettingsDlg[MS_EDIT_SEQUENCE].strData = Src;
+	MacroSettingsDlg[MS_EDIT_DESCR].strData = Descr;
 
 	const auto Dlg = Dialog::create(MacroSettingsDlg, std::bind_front(&KeyMacro::ParamMacroDlgProc, this), nullptr);
 	Dlg->SetPosition({ -1, -1, 73, 21 });
@@ -1213,8 +1208,9 @@ bool KeyMacro::GetMacroSettings(int Key, unsigned long long& Flags, string_view 
 	if (Dlg->GetExitCode()!=MS_BUTTON_OK)
 		return false;
 
-	Flags=MacroSettingsDlg[MS_CHECKBOX_OUTPUT].Selected?MFLAGS_ENABLEOUTPUT:MFLAGS_NONE;
-	Flags|=MacroSettingsDlg[MS_CHECKBOX_START].Selected?MFLAGS_RUNAFTERFARSTART:MFLAGS_NONE;
+	Flags &= MFLAGS_NOSENDKEYSTOPLUGINS; // clear all dialog-controlled flags
+	Flags |= MacroSettingsDlg[MS_CHECKBOX_OUTPUT].Selected?MFLAGS_ENABLEOUTPUT:MFLAGS_NONE;
+	Flags |= MacroSettingsDlg[MS_CHECKBOX_START].Selected?MFLAGS_RUNAFTERFARSTART:MFLAGS_NONE;
 
 	if (MacroSettingsDlg[MS_CHECKBOX_A_PANEL].Selected)
 	{
@@ -1369,7 +1365,7 @@ intptr_t KeyMacro::AssignMacroDlgProc(Dialog* Dlg,intptr_t Msg,intptr_t Param1,v
 			}
 		}
 
-		Dlg->SendMessage(DM_SETTEXTPTR,2,nullptr);
+		set_dialog_item_text(Dlg, 2, {});
 		// </Клавиши, которые нельзя ввести в диалоге назначения>
 	}
 	else if (Param1 == 2 && Msg == DN_EDITCHANGE)
@@ -1383,33 +1379,12 @@ intptr_t KeyMacro::AssignMacroDlgProc(Dialog* Dlg,intptr_t Msg,intptr_t Param1,v
 	else if (Msg == DN_CONTROLINPUT && record->EventType==KEY_EVENT && (((key&KEY_END_SKEY) < KEY_END_FKEY) ||
 	                           (((key&KEY_END_SKEY) > INTERNAL_KEY_BASE) && (key&KEY_END_SKEY) < INTERNAL_KEY_BASE_2)))
 	{
-		//if((key&0x00FFFFFF) >= 'A' && (key&0x00FFFFFF) <= 'Z' && ShiftPressed)
-		//key|=KEY_SHIFT;
-
-		// <Обработка особых клавиш: F1 & Enter>
-		// Esc & (Enter и предыдущий Enter) - не обрабатываем
-		if (
-			key == KEY_ESC ||
-			(any_of(key, KEY_ENTER, KEY_NUMENTER) && any_of(LastKey, KEY_ENTER, KEY_NUMENTER)) ||
-			any_of(key, KEY_CTRLDOWN, KEY_RCTRLDOWN, KEY_F1)
-		)
-		{
+		if (any_of(key, KEY_ESC, KEY_CTRLDOWN, KEY_F1))
 			return FALSE;
-		}
 
-		/*
-		// F1 - особый случай - нужно жать 2 раза
-		// первый раз будет выведен хелп,
-		// а второй раз - второй раз уже назначение
-		if(key == KEY_F1 && LastKey!=KEY_F1)
-		{
-		  LastKey=KEY_F1;
-		  return FALSE;
-		}
-		*/
 		// Было что-то уже нажато и Enter`ом подтверждаем
-		if (any_of(key, KEY_ENTER, KEY_NUMENTER) && LastKey && none_of(LastKey, KEY_ENTER, KEY_NUMENTER))
-			return FALSE;
+		if (any_of(key, KEY_ENTER, KEY_NUMENTER))
+			return !LastKey;
 
 		KeyIsValid = true;
 	}
@@ -1429,13 +1404,13 @@ intptr_t KeyMacro::AssignMacroDlgProc(Dialog* Dlg,intptr_t Msg,intptr_t Param1,v
 			// общие макросы учитываем только при удалении.
 			if (m_RecCode.empty() || Data.Area!=MACROAREA_COMMON)
 			{
-				auto strBufKey = quote_unconditional(string(Data.Code));
+				auto strBufKey = quote_unconditional(Data.Code);
 				const auto SetChange = m_RecCode.empty();
 				lng MessageTemplate;
 				if (Data.Area==MACROAREA_COMMON)
 				{
-					MessageTemplate = SetChange? lng::MMacroCommonDeleteKey : lng::MMacroCommonReDefinedKey;
-					//"Общая макроклавиша '{0}'   будет удалена : уже определена."
+					MessageTemplate = lng::MMacroCommonDeleteKey;
+					//"Общая макроклавиша '{0}'   будет удалена."
 				}
 				else
 				{
@@ -1466,18 +1441,10 @@ intptr_t KeyMacro::AssignMacroDlgProc(Dialog* Dlg,intptr_t Msg,intptr_t Param1,v
 
 				if (SetChange && Result == message_result::second_button)
 				{
-					string strDescription;
-
-					if ( *Data.Code )
-						strBufKey=Data.Code;
-
-					if ( *Data.Description )
-						strDescription=Data.Description;
-
-					if (GetMacroSettings(key, Data.Flags, strBufKey, strDescription))
+					if (GetMacroSettings(key, Data.Flags, Data.Code, Data.Description))
 					{
 						KMParam->Flags = Data.Flags;
-						KMParam->Changed = true;
+						KMParam->Edited = true;
 						// в любом случае - вываливаемся
 						Dlg->SendMessage(DM_CLOSE, 1, nullptr);
 						return TRUE;
@@ -1487,11 +1454,13 @@ intptr_t KeyMacro::AssignMacroDlgProc(Dialog* Dlg,intptr_t Msg,intptr_t Param1,v
 				// здесь - здесь мы нажимали "Нет", ну а на нет и суда нет
 				//  и значит очистим поле ввода.
 				strKeyText.clear();
+				KMParam->Key = 0;
+				key = 0;
 			}
 		}
 
 		Recurse++;
-		Dlg->SendMessage(DM_SETTEXTPTR,2, UNSAFE_CSTR(strKeyText));
+		set_dialog_item_text(Dlg, 2, strKeyText);
 		Recurse--;
 		//if(key == KEY_F1 && LastKey == KEY_F1)
 		//LastKey=-1;
@@ -1530,11 +1499,11 @@ bool KeyMacro::AssignMacroKey(DlgParam *Param)
 	});
 
 	Global->IsProcessAssignMacroKey++;
+	SCOPE_EXIT{ Global->IsProcessAssignMacroKey--; };
 	const auto Dlg = Dialog::create(MacroAssignDlg, std::bind_front(&KeyMacro::AssignMacroDlgProc, this), Param);
 	Dlg->SetPosition({ -1, -1, 34, 6 });
 	Dlg->SetHelp(L"KeyMacro"sv);
 	Dlg->Process();
-	Global->IsProcessAssignMacroKey--;
 
 	return (Dlg->GetExitCode() >= 0);
 }

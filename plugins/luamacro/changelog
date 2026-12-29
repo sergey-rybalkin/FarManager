@@ -1,3 +1,150 @@
+shmuel 2026-12-28 20:51:15+02:00 - build 960
+
+1. LuaMacro: add EditFile helper and naming cleanup.
+
+shmuel 2026-12-28 15:29:15+02:00 - build 959
+
+1. LuaMacro: harden WriteMacros/WriteOneMacro and fix GetFromMenu F4 edit.
+
+shmuel 2026-12-28 00:02:13+02:00 - build 958
+
+1. LuaMacro: refactor utils helpers and check filemask in RunStartMacro.
+
+shmuel 2026-12-27 01:02:58+02:00 - build 957
+
+1. LuaMacro: fix error line detection and harden utils edge cases.
+
+shmuel 2026-12-26 21:17:06+02:00 - build 956
+
+1. LuaMacro: unify ErrMsgLoad/LoadRegularFile with far2m and harden MoonScript helpers.
+
+shmuel 2026-12-26 19:44:51+02:00 - build 955
+
+1. LuaMacro: translate MoonScript tracebacks and fix macro utils edge cases.
+
+shmuel 2026-12-26 01:08:06+02:00 - build 954
+
+1. LuaMacro: fix EnumMacros(), refactor ExpandKey().
+
+shmuel 2026-12-25 21:05:56+02:00 - build 953
+
+1. LuaMacro: use named mc.* constants instead of hardcoded opcodes.
+
+shmuel 2026-12-19 15:25:44+02:00 - build 952
+
+1. LuaFAR: refactoring.
+
+shmuel 2026-12-17 17:47:33+02:00 - build 951
+
+1. LuaFAR: refactoring.
+
+shmuel 2026-12-17 13:53:54+02:00 - build 950
+
+1. LuaFAR: refactoring.
+
+shmuel 2026-12-13 00:03:57+02:00 - build 949
+
+1. LuaMacro: a few fixes in Macro API.
+
+shmuel 2026-12-12 23:20:41+02:00 - build 948
+
+1. LuaFAR: various fixes.
+
+shmuel 2026-11-30 21:27:03+02:00 - build 947
+
+1. LuaFAR: fix far.Timer crash and cleanup races.
+
+   - Reset TTimerData.tabRef to LUA_NOREF on SYNCHRO_TIMER_UNREF in
+     LF_ProcessSynchroEvent and check for LUA_NOREF in timer_index("OnTimer"),
+     returning nil instead of crashing in lua_rawgeti after a timer closes.
+
+   - Pass INVALID_HANDLE_VALUE to DeleteTimerQueueTimer (timer_Close,
+     timer_gc) and DeleteTimerQueueEx (LF_ExitFAR) so in-flight callbacks
+     complete before SYNCHRO_TIMER_UNREF or plugin shutdown.
+
+   - Attach the TYPE_TIMER metatable in far_Timer only after
+     CreateTimerQueueTimer succeeds, preventing timer_gc from running on an
+     uninitialized handle if timer creation fails.
+
+shmuel 2026-11-27 17:56:19+02:00 - build 946
+
+1. LuaMacro: move macrotest.lua into test/ subdirectory.
+
+shmuel 2026-10-07 19:45:13+03:00 - build 945
+
+1. LuaFAR: extend far.GetPluginId function.
+
+shmuel 2026-09-14 19:04:35+03:00 - build 944
+
+1. LuaFAR: add aliases fg, bg, ul for ForegroundColor, BackgroundColor, UnderlineColor.
+
+MZK 2026-09-08 22:20:59-04:00
+
+1. Use `curl` and `tar` instead of Powershell cmdlets
+
+shmuel 2026-08-22 13:31:33+03:00 - build 943
+
+1. Extend macro:about / lm:about.
+
+2. Add tests.
+
+shmuel 2026-08-13 17:28:38+03:00 - build 942
+
+1. LuaFAR: update luautf8 library to release 0.2.0.
+
+shmuel 2026-08-03 16:30:03+03:00 - build 941
+
+1. Refactoring.
+
+shmuel 2026-08-03 10:53:34+03:00 - build 940
+
+1. Fix the previous commit.
+
+shmuel 2026-08-02 23:13:04+03:00 - build 939
+
+1. Update MoonScript from version 0.5.0 to 0.7.0.
+
+shmuel 2026-07-29 22:32:18+03:00 - build 938
+
+1. LuaFAR: refactoring.
+
+shmuel 2026-07-29 16:11:52+03:00 - build 937
+
+1. LuaFAR: refactoring (split lf_service.c).
+
+shmuel 2026-07-28 21:26:41+03:00 - build 936
+
+1. LuaFAR: add missing #includes.
+
+shmuel 2026-07-28 21:11:45+03:00 - build 935
+
+1. LuaFAR: refactoring (split lf_service.c).
+
+shmuel 2026-07-28 17:33:46+03:00 - build 934
+
+1. LuaFAR: refactoring (split lf_service.c).
+
+shmuel 2026-07-28 10:48:49+03:00 - build 933
+
+1. LuaFAR: refactoring (split lf_service.c).
+
+shmuel 2026-07-23 00:14:45+03:00 - build 932
+
+1. LuaFAR: added functions far.GetErrorMode and far.SetErrorMode.
+
+2. LuaFAR: added button "Mute" in LF_Error message box.
+
+3. LuaMacro: far.SetErrorMode(0) is called on reloading macros
+   (it enables event error messages if they were disabled).
+
+shmuel 2026-07-12 18:12:46+03:00 - build 931
+
+1. LuaFAR: refactoring.
+
+shmuel 2026-07-06 09:18:46+03:00 - build 930
+
+1. Macrobrowser: refactoring.
+
 shmuel 2026-06-09 17:21:13+03:00 - build 929
 
 1. LuaFAR: refactoring.

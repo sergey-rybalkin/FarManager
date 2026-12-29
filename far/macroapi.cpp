@@ -76,6 +76,7 @@ THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include "platform.memory.hpp"
 
 // Common:
+#include "common/enum_substrings.hpp"
 #include "common/from_string.hpp"
 #include "common/scope_exit.hpp"
 #include "common/uuid.hpp"
@@ -113,12 +114,8 @@ static TVar Convert2TVar(const FarMacroValue &val)
 		case FMVT_STRING:  return TVar(val.String);
 		case FMVT_POINTER: return TVar(val.Pointer);
 		case FMVT_DIALOG:  return TVar(static_cast<Dialog*>(val.Pointer));
-		case FMVT_TABLE: {
-			TVar tv(val.Integer);
-			tv.SetType(TVar::Type::Table);
-			return tv;
-		}
-		default: return TVar();
+		case FMVT_TABLE:   return TVar(val.Integer, TVar::Type::Table);
+		default:           return TVar();
 	}
 }
 
@@ -400,7 +397,8 @@ void KeyMacro::CallFar(intptr_t CheckCode, FarMacroCall* Data)
 	// проверка на область
 	if (CheckCode == 0)
 	{
-		return api.PushValue(Global->WindowManager->GetCurrentWindow()->GetMacroArea());
+		auto win = Global->WindowManager->GetCurrentWindow();
+		return api.PushValue(win? win->GetMacroArea() : MACROAREA_OTHER);
 	}
 
 	const auto ActivePanel = Global->CtrlObject->Cp()? Global->CtrlObject->Cp()->ActivePanel() : nullptr;
@@ -858,7 +856,7 @@ void KeyMacro::CallFar(intptr_t CheckCode, FarMacroCall* Data)
 				}
 			}
 
-			return CheckCode == MCODE_V_EDITORSELVALUE? api.PushValue(L"") : api.PushValue(0);
+			return (CheckCode == MCODE_V_EDITORFILENAME || CheckCode == MCODE_V_EDITORSELVALUE)? api.PushValue(L"") : api.PushValue(0);
 		}
 
 	case MCODE_V_HELPFILENAME:
@@ -866,10 +864,10 @@ void KeyMacro::CallFar(intptr_t CheckCode, FarMacroCall* Data)
 	case MCODE_V_HELPSELTOPIC:
 		{
 			string Value;
-			if (GetArea() != MACROAREA_HELP || !CurrentWindow->VMProcess(CheckCode, &Value, 0))
-				return api.PushValue(L"");
+			if (GetArea() == MACROAREA_HELP && CurrentWindow && CurrentWindow->VMProcess(CheckCode, &Value, 0))
+				return api.PushValue(Value);
 
-			return api.PushValue(Value);
+			return api.PushValue(L"");
 		}
 
 	case MCODE_V_VIEWERFILENAME:
@@ -1003,11 +1001,11 @@ void KeyMacro::CallFar(intptr_t CheckCode, FarMacroCall* Data)
 
 	case MCODE_F_CHECKALL:
 		{
-			if (Data->Count < 2)
+			if (Data->Count < 2 || Data->Values[0].Type != FMVT_DOUBLE || Data->Values[1].Type != FMVT_DOUBLE)
 				return api.PushBoolean(false);
 
 			const auto Area = static_cast<FARMACROAREA>(static_cast<int>(Data->Values[0].Double));
-			const auto Flags = static_cast<MACROFLAGS_MFLAGS>(static_cast<int>(Data->Values[1].Double));
+			const auto Flags = static_cast<MACROFLAGS_MFLAGS>(as_unsigned(static_cast<long long>(Data->Values[1].Double)));
 			const auto Callback = (Data->Count >= 3 && Data->Values[2].Type == FMVT_POINTER)? std::bit_cast<FARMACROCALLBACK>(Data->Values[2].Pointer) : nullptr;
 			const auto CallbackId = (Data->Count >= 4 && Data->Values[3].Type == FMVT_POINTER)? Data->Values[3].Pointer : nullptr;
 			return api.PushBoolean(CheckAll(Area, Flags) && (!Callback || Callback(CallbackId, AKMFLAGS_NONE)));
@@ -1016,7 +1014,8 @@ void KeyMacro::CallFar(intptr_t CheckCode, FarMacroCall* Data)
 	case MCODE_F_GETOPTIONS:
 		{
 			DWORD Options = 0;
-			if (Global->Opt->ReadOnlyConfig)                    Options |= 4_bit;
+			if (Global->Opt->ReadOnlyConfig)
+				Options |= 4_bit;
 			return api.PushValue(Options);
 		}
 
@@ -1068,7 +1067,8 @@ void KeyMacro::CallFar(intptr_t CheckCode, FarMacroCall* Data)
 						api.PushValue(Global->ScrBuf->GetLockCount());
 						break;
 					case IMP_SCRBUF_SETLOCKCOUNT:
-						if (Data->Count > 1) Global->ScrBuf->SetLockCount(Data->Values[1].Double);
+						if (Data->Count > 1 && Data->Values[1].Type == FMVT_DOUBLE)
+							Global->ScrBuf->SetLockCount(Data->Values[1].Double);
 						break;
 					case IMP_GET_USEINTERNALCLIPBOARD:
 						api.PushBoolean(default_clipboard_mode::get() == clipboard_mode::internal);
@@ -1078,14 +1078,14 @@ void KeyMacro::CallFar(intptr_t CheckCode, FarMacroCall* Data)
 							clipboard_mode::internal: clipboard_mode::system);
 						break;
 					case IMP_KEYNAMETOKEY:
-						if (Data->Count > 1)
+						if (Data->Count > 1 && Data->Values[1].Type == FMVT_STRING)
 						{
 							const auto Key = KeyNameToKey(Data->Values[1].String);
 							api.PushValue(Key? Key : -1);
 						}
 						break;
 					case IMP_KEYTOTEXT:
-						if (Data->Count > 1)
+						if (Data->Count > 1 && Data->Values[1].Type == FMVT_DOUBLE)
 						{
 							api.PushValue(KeyToText(Data->Values[1].Double));
 						}
@@ -1173,7 +1173,7 @@ void KeyMacro::CallFar(intptr_t CheckCode, FarMacroCall* Data)
 				}
 			}
 			else
-				tmpVar = L""sv;
+				tmpVar = (CheckCode == MCODE_F_MENU_ITEMSTATUS)? TVar(-1) : TVar(L""sv);
 
 			return api.PushValue(tmpVar);
 		}
@@ -1389,7 +1389,7 @@ void FarMacroApi::substrFunc() const
 		{
 			if (length > 0)
 			{
-				if (start+length >= length_str)
+				if (length > length_str-start)
 					length=length_str-start;
 			}
 			else
@@ -1482,7 +1482,7 @@ void FarMacroApi::itowFunc() const
 {
 	auto Params = parseParams(2);
 
-	if (Params[0].isInteger() || Params[0].isDouble())
+	if (Params[0].isNumber())
 	{
 		wchar_t value[65];
 		auto Radix = static_cast<int>(Params[1].toInteger());
@@ -1537,7 +1537,7 @@ void FarMacroApi::keyFunc() const
 	const auto Params = parseParams(1);
 	string strKeyText;
 
-	if (Params[0].isInteger() || Params[0].isDouble())
+	if (Params[0].isNumber())
 	{
 		if (Params[0].asInteger())
 			strKeyText = KeyToText(static_cast<int>(Params[0].asInteger()));
@@ -1581,14 +1581,28 @@ void FarMacroApi::waitkeyFunc() const
 void FarMacroApi::minFunc() const
 {
 	const auto Params = parseParams(2);
-	PushValue(std::min(Params[0], Params[1]));
+
+	PushValue(std::min(Params[0], Params[1], [](TVar const& a, TVar const& b)
+	{
+		if (a.isDouble() || b.isDouble())
+			return a.asDouble() < b.asDouble();
+
+		return a.asInteger() < b.asInteger();
+	}));
 }
 
 // n=max(n1,n2)
 void FarMacroApi::maxFunc() const
 {
 	const auto Params = parseParams(2);
-	PushValue(std::max(Params[0], Params[1]));
+
+	PushValue(std::min(Params[0], Params[1], [](TVar const& a, TVar const& b)
+	{
+		if (a.isDouble() || b.isDouble())
+			return a.asDouble() > b.asDouble();
+
+		return a.asInteger() > b.asInteger();
+	}));
 }
 
 // n=mod(n1,n2)
@@ -1596,59 +1610,15 @@ void FarMacroApi::modFunc() const
 {
 	const auto Params = parseParams(2);
 
-	const auto NumeratorType = Params[0].ParseType();
-	const auto DenominatorType = Params[1].ParseType();
-
-	TVar Result;
-
-	switch(DenominatorType)
+	if (Params[0].isDouble() || Params[1].isDouble())
 	{
-	case TVar::Type::Unknown:
-	case TVar::Type::Integer:
-		if (const auto Denominator = Params[1].asInteger())
-		{
-			switch (NumeratorType)
-			{
-			case TVar::Type::Unknown:
-			case TVar::Type::Integer:
-				Result = Params[0].asInteger() % Denominator;
-				break;
-
-			case TVar::Type::Double:
-				Result = std::fmod(Params[0].asDouble(), Denominator);
-				break;
-
-			default:
-				break;
-			}
-		}
-		break;
-
-	case TVar::Type::Double:
-		if (const auto Denominator = Params[1].asDouble())
-		{
-			switch (NumeratorType)
-			{
-			case TVar::Type::Unknown:
-			case TVar::Type::Integer:
-				Result = std::fmod(Params[0].asInteger(), Denominator);
-				break;
-
-			case TVar::Type::Double:
-				Result = std::fmod(Params[0].asDouble(), Denominator);
-				break;
-
-			default:
-				break;
-			}
-		}
-		break;
-
-	default:
-		break;
+		PushValue(std::fmod(Params[0].asDouble(), Params[1].asDouble()));
+		return;
 	}
 
-	PushValue(Result);
+	const auto v0 = Params[0].asInteger();
+	const auto v1 = Params[1].asInteger();
+	PushValue(v1 == 0 || (v0 == std::numeric_limits<long long>::min() && v1 == -1) ? 0 : v0 % v1);
 }
 
 // N=index(S1,S2[,Mode])
@@ -1726,7 +1696,7 @@ void FarMacroApi::dateFunc() const
 {
 	auto Params = parseParams(1);
 
-	if (Params[0].isInteger() && !Params[0].asInteger())
+	if (Params[0].isNumericZero())
 		Params[0] = L""sv;
 
 	PushValue(MkStrFTime(Params[0].toString()));
@@ -1814,19 +1784,19 @@ void FarMacroApi::promptFunc() const
 	const auto& ValTitle = Params[0];
 
 	string_view title;
-	if (!(ValTitle.isInteger() && ValTitle.asInteger() == 0))
+	if (!ValTitle.isNumericZero())
 		title = ValTitle.asString();
 
 	string_view history;
-	if (!(ValHistory.isInteger() && !ValHistory.asInteger()))
+	if (!ValHistory.isNumericZero())
 		history = ValHistory.asString();
 
 	string_view src;
-	if (!(ValSrc.isInteger() && ValSrc.asInteger() == 0))
+	if (!ValSrc.isNumericZero())
 		src = ValSrc.asString();
 
 	string_view prompt;
-	if (!(ValPrompt.isInteger() && ValPrompt.asInteger() == 0))
+	if (!ValPrompt.isNumericZero())
 		prompt = ValPrompt.asString();
 
 	string strDest;
@@ -1853,23 +1823,31 @@ void FarMacroApi::msgBoxFunc() const
 
 	auto& ValT = Params[0];
 	string_view title;
-	if (!(ValT.isInteger() && !ValT.asInteger()))
+	if (!ValT.isNumericZero())
 		title = ValT.toString();
 
 	auto& ValB = Params[1];
 	string_view text;
-	if (!(ValB.isInteger() && !ValB.asInteger()))
+	if (!ValB.isNumericZero())
 		text = ValB.toString();
 
 	auto Flags = static_cast<DWORD>(Params[2].asInteger());
 	Flags&=~(FMSG_KEEPBACKGROUND|FMSG_ERRORTYPE);
-	Flags|=FMSG_ALLINONE;
 
 	if (!extract_integer<WORD, 1>(Flags) || extract_integer<WORD, 1>(Flags) > extract_integer<WORD, 1>(FMSG_MB_RETRYCANCEL))
 		Flags|=FMSG_MB_OK;
 
-	const auto TempBuf = concat(title, L'\n', text);
-	const auto Result = pluginapi::apiMessageFn(&FarUuid, &FarUuid, Flags, nullptr, std::bit_cast<const wchar_t* const*>(TempBuf.c_str()), 0, 0) + 1;
+	std::vector<string> Items;
+	Items.emplace_back(title);
+
+	for (const auto& i: enum_tokens(text, L"\n"sv))
+		Items.emplace_back(i);
+
+	std::vector<const wchar_t*> RawItems;
+	RawItems.reserve(Items.size());
+	std::ranges::transform(Items, std::back_inserter(RawItems), [](const auto& Str){ return Str.c_str(); });
+
+	const auto Result = pluginapi::apiMessageFn(&FarUuid, &FarUuid, Flags, nullptr, RawItems.data(), RawItems.size(), 0) + 1;
 	PushValue(Result);
 }
 
@@ -1880,7 +1858,7 @@ void FarMacroApi::msgBoxFunc() const
 //0x004 - BoxType
 //0x008 - возвращаемый результат - индекс или строка
 //0x010 - разрешена отметка нескольких пунктов
-//0x020 - отсортировать (с учетом регистра)
+//0x020 - отсортировать (без учёта регистра)
 //0x040 - убирать дублирующиеся пункты
 //0x080 - автоматически назначать хоткеи |= VMENU_AUTOHIGHLIGHT
 //0x100 - FindOrFilter - найти или отфильтровать
@@ -1905,7 +1883,7 @@ void FarMacroApi::menushowFunc() const
 	auto strItems = Items.toString();
 	replace(strItems, L"\r\n"sv, L"\n"sv);
 
-	if (strItems.back() != L'\n')
+	if (!strItems.ends_with(L'\n'))
 		strItems += L'\n';
 
 	TVar Result(-1);
@@ -1962,6 +1940,8 @@ void FarMacroApi::menushowFunc() const
 	PosLF = strItems.find(L'\n');
 	CRFound = PosLF != string::npos;
 
+	std::vector<menu_item_ex> MenuItems;
+
 	while(CRFound)
 	{
 		size_t SubstrLen=PosLF-CurrentPos;
@@ -1971,7 +1951,7 @@ void FarMacroApi::menushowFunc() const
 
 		menu_item_ex NewItem{ strItems.substr(CurrentPos, SubstrLen) };
 
-		if (NewItem.Name != L"\n"sv)
+		if (NewItem.get_name() != L"\n"sv)
 		{
 			const auto CharToFlag = [](wchar_t c)
 			{
@@ -1985,24 +1965,18 @@ void FarMacroApi::menushowFunc() const
 				}
 			};
 
-			const auto NewBegin = std::ranges::find_if(NewItem.Name, [&](wchar_t i)
+			const auto NewBegin = std::ranges::find_if(NewItem.get_name(), [&](wchar_t i)
 			{
 				const auto Flag = CharToFlag(i);
 				NewItem.Flags |= Flag;
 				return !Flag;
 			});
-
-			NewItem.Name.erase(NewItem.Name.cbegin(), NewBegin);
+			NewItem.set_name(NewItem.get_name().substr(NewBegin - NewItem.get_name().cbegin()));
 		}
 		else
-			NewItem.Name.clear();
+			NewItem.set_name(string{});
 
-		if (bAutoNumbering && !(bSorting || bPacking) && !(NewItem.Flags & LIF_SEPARATOR))
-		{
-			LineCount++;
-			NewItem.Name = far::format(L"{:{}} - {}"sv, LineCount, nLeftShift - 3, NewItem.Name);
-		}
-		Menu->AddItem(NewItem);
+		MenuItems.emplace_back(std::move(NewItem));
 		CurrentPos=PosLF+1;
 		PosLF = strItems.find(L'\n', CurrentPos);
 		CRFound = PosLF != string::npos;
@@ -2010,39 +1984,47 @@ void FarMacroApi::menushowFunc() const
 
 	if (bSorting)
 	{
-		Menu->SortItems([](const menu_item_ex& a, const menu_item_ex& b, const SortItemParam& Param)
+		const auto IsSeparator = [](const menu_item_ex& Item)
 		{
-			if (a.Flags & LIF_SEPARATOR || b.Flags & LIF_SEPARATOR)
-				return false;
+			return (Item.Flags & LIF_SEPARATOR) != 0;
+		};
 
-			const auto
-				strName1 = remove_highlight(a.Name),
-				strName2 = remove_highlight(b.Name);
+		const auto Less = [](const menu_item_ex& a, const menu_item_ex& b)
+		{
+			return string_sort::less(remove_highlight(a.get_name()), remove_highlight(b.get_name()));
+		};
 
-			const auto Less = string_sort::less(string_view(strName1).substr(Param.Offset), string_view(strName2).substr(Param.Offset));
-			return Param.Reverse? !Less : Less;
-		});
+		for (auto It = MenuItems.begin(); It != MenuItems.end(); )
+		{
+			It = std::ranges::find_if_not(It, MenuItems.end(), IsSeparator);
+			const auto End = std::ranges::find_if(It, MenuItems.end(), IsSeparator);
+			std::ranges::stable_sort(It, End, Less);
+			It = End;
+		}
 	}
+
+	for (auto& Item: MenuItems)
+		Menu->AddItem(std::move(Item));
 
 	if (bPacking)
 		Menu->Pack();
 
-	if ((bAutoNumbering) && (bSorting || bPacking))
+	if (bAutoNumbering)
 	{
-		for (const auto i: std::views::iota(0, Menu->GetShowItemCount()))
+		for (const auto i: std::views::iota(0uz, Menu->size()))
 		{
 			auto& Item = Menu->at(i);
 			if (!(Item.Flags & LIF_SEPARATOR))
 			{
 				LineCount++;
-				Item.Name = far::format(L"{:{}} - {}"sv, LineCount, nLeftShift - 3, Item.Name);
+				Item.set_name(far::format(L"{:{}} - {}"sv, LineCount, nLeftShift - 3, Item.get_name()));
 			}
 		}
 	}
 
 	if (!VFindOrFilter.isUnknown() && !bSetMenuFilter)
 	{
-		if (VFindOrFilter.isInteger() || VFindOrFilter.isDouble())
+		if (VFindOrFilter.isNumber())
 		{
 			if (VFindOrFilter.toInteger()-1>=0)
 				Menu->SetSelectPos(VFindOrFilter.toInteger() - 1, 1);
@@ -2077,7 +2059,7 @@ void FarMacroApi::menushowFunc() const
 		{
 			case KEY_NUMPAD0:
 			case KEY_INS:
-				if (bMultiSelect)
+				if (bMultiSelect && SelectedPos >= 0 && !(Menu->at(SelectedPos).Flags & LIF_SEPARATOR))
 					Menu->GetCheck(SelectedPos)? Menu->ClearCheck(SelectedPos) : Menu->SetCheck(SelectedPos);
 				break;
 
@@ -2091,7 +2073,7 @@ void FarMacroApi::menushowFunc() const
 				{
 					for (const auto i: std::views::iota(0uz, Menu->size()))
 					{
-						if (Menu->at(i).Flags & MIF_HIDDEN)
+						if (Menu->at(i).Flags & (MIF_HIDDEN | LIF_SEPARATOR))
 							continue;
 
 						if (any_of(Key, KEY_CTRLADD, KEY_RCTRLADD) || (any_of(Key, KEY_CTRLMULTIPLY, KEY_RCTRLMULTIPLY) && !Menu->GetCheck(static_cast<int>(i))))
@@ -2136,6 +2118,12 @@ void FarMacroApi::menushowFunc() const
 
 	if (Menu->GetExitCode() >= 0)
 	{
+		const auto GetItemName = [&](size_t const Index)
+		{
+			const auto& Item = Menu->at(Index);
+			return string_view{ Item.get_name() }.substr(Item.Flags & LIF_SEPARATOR? 0 : nLeftShift);
+		};
+
 		SelectedPos=Menu->GetExitCode();
 		if (bMultiSelect)
 		{
@@ -2151,7 +2139,7 @@ void FarMacroApi::menushowFunc() const
 					}
 					else
 					{
-						StrResult += string_view(Menu->at(i).Name).substr(nLeftShift);
+						StrResult += GetItemName(i);
 					}
 
 					StrResult += L"\n"sv;
@@ -2170,12 +2158,12 @@ void FarMacroApi::menushowFunc() const
 					Result=temp;
 				}
 				else
-					Result = string_view(Menu->at(SelectedPos).Name).substr(nLeftShift);
+					Result = GetItemName(SelectedPos);
 			}
 		}
 		else
 			if(!bResultAsIndex)
-				Result = string_view(Menu->at(SelectedPos).Name).substr(nLeftShift);
+				Result = GetItemName(SelectedPos);
 			else
 				Result=SelectedPos+1;
 	}
@@ -2470,14 +2458,12 @@ void FarMacroApi::dlggetvalueFunc() const
 		// TODO: fix indentation
 		if (const auto Dlg = std::dynamic_pointer_cast<Dialog>(Global->WindowManager->GetCurrentWindow()))
 		{
-			const auto IndexType = Params[0].type();
 			auto Index=static_cast<size_t>(Params[0].asInteger())-1;
-			if (IndexType == TVar::Type::Unknown || ((IndexType == TVar::Type::Integer || IndexType == TVar::Type::Double) && static_cast<int>(Index) < -1))
+			if (Params[0].isUnknown() || (Params[0].isNumber() && static_cast<int>(Index) < -1))
 				Index=Dlg->GetDlgFocusPos();
 
-			const auto InfoIDType = Params[1].type();
 			auto InfoID=static_cast<int>(Params[1].asInteger());
-			if (InfoIDType == TVar::Type::Unknown || (InfoIDType == TVar::Type::Integer && InfoID < 0))
+			if (Params[1].isUnknown() || (Params[1].isNumber() && InfoID < 0))
 				InfoID=0;
 
 			FarGetValue fgv{ sizeof(fgv), InfoID, FMVT_UNKNOWN };
@@ -2577,8 +2563,8 @@ void FarMacroApi::dlggetvalueFunc() const
 
 						if (IsEdit(ItemType))
 						{
-							if (const auto EditPtr = static_cast<const DlgEdit*>(Item.ObjPtr))
-								Ret = EditPtr->GetString();
+							if (Item.Edit)
+								Ret = Item.Edit->GetString();
 						}
 
 						break;
@@ -2755,14 +2741,12 @@ void FarMacroApi::editorposFunc() const
 				break;
 
 			case 5: // LeftPos
+				if (Where > 0)
 				{
-					int Delta=Where-1-ei.LeftPos;
-					esp.LeftPos=Where-1;
-
-					if (esp.LeftPos < 0)
-						esp.LeftPos=-1;
-
-					esp.CurPos=ei.CurPos+Delta;
+					esp.LeftPos = Where - 1;
+					esp.CurPos = ei.CurPos + (esp.LeftPos - ei.LeftPos);
+					if (esp.CurPos < 0)
+						esp.CurPos = 0;
 				}
 				break;
 
@@ -3020,7 +3004,7 @@ void FarMacroApi::clipFunc() const
 	const auto cmdType = static_cast<int>(Params[0].asInteger());
 
 	// принудительно второй параметр ставим AS string
-	if (cmdType != 5 && Val.isInteger() && !Val.asInteger())
+	if (cmdType != 5 && Val.isNumericZero())
 	{
 		Val = L""sv;
 		Val.toString();
@@ -3117,9 +3101,9 @@ void FarMacroApi::panelsetposidxFunc() const
 
 			if (idxItem) // < 0 || > 0
 			{
-				EndPos--;
 				if ( EndPos > 0 )
 				{
+					EndPos--;
 					size_t StartPos;
 					const auto Direct = idxItem < 0 ? -1 : 1;
 
@@ -3290,7 +3274,7 @@ void FarMacroApi::panelitemFunc() const
 	{
 		const auto treeItem = Tree->GetItem(Index);
 		if (treeItem && !TypeInfo)
-			return PushValue(treeItem->strName);
+			return PushValue(*treeItem);
 	}
 	else if (const auto fileList = std::dynamic_pointer_cast<FileList>(SelPanel))
 	{
@@ -3492,33 +3476,24 @@ void FarMacroApi::absFunc() const
 {
 	const auto Params = parseParams(1);
 
-	TVar Result;
-
-	switch(Params[0].ParseType())
+	if (Params[0].isInteger())
 	{
-	case TVar::Type::Integer:
+		if (const auto i = Params[0].asInteger(); i < 0)
 		{
-			if (const auto i = Params[0].asInteger(); i < 0)
-				Result = -i;
-			else
-				Result = Params[0];
-		}
-		break;
+			if (i == std::numeric_limits<long long>::min())
+				return PushValue(-static_cast<double>(i));
 
-	case TVar::Type::Double:
-		{
-		if (const auto d = Params[0].asDouble(); d < 0)
-			Result = -d;
-		else
-			Result = Params[0];
+			return PushValue(-i);
 		}
-		break;
-
-	default:
-		break;
 	}
 
-	PushValue(Result);
+	if (Params[0].isDouble())
+	{
+		if (const auto d = Params[0].asDouble(); d < 0)
+			return PushValue(-d);
+	}
+
+	PushValue(Params[0]);
 }
 
 void FarMacroApi::ascFunc() const
@@ -3642,7 +3617,7 @@ void FarMacroApi::editorsettitleFunc() const
 	auto Params = parseParams(1);
 	auto& Title = Params[0];
 
-	if (Title.isInteger() && !Title.asInteger())
+	if (Title.isNumericZero())
 		Title = L""sv;
 
 	PushValue(CurrentEditor->EditorControl(ECTL_SETTITLE, 0, UNSAFE_CSTR(Title.asString())));
@@ -3661,7 +3636,7 @@ void FarMacroApi::editordellineFunc() const
 	const auto Params = parseParams(1);
 	const auto& Line = Params[0];
 
-	if (!Line.isNumber())
+	if (!Line.isNumber() && !Line.isUnknown())
 		return PushValue(0);
 
 	PushValue(CurrentEditor->VMProcess(MCODE_F_EDITOR_DELLINE, nullptr, Line.asInteger() - 1));
@@ -3679,9 +3654,11 @@ void FarMacroApi::editorinsstrFunc() const
 
 	auto Params = parseParams(2);
 	auto& S = Params[0];
-	const auto& Line = Params[1];
+	auto& Line = Params[1];
 
-	if (!Line.isNumber())
+	if (Line.isUnknown())
+		Line = 0;
+	else if (!Line.isNumber())
 		return PushValue(0);
 
 	if (S.isUnknown())
@@ -3704,7 +3681,7 @@ void FarMacroApi::editorsetstrFunc() const
 	auto& S = Params[0];
 	const auto& Line = Params[1];
 
-	if (!Line.isNumber())
+	if (!Line.isNumber() && !Line.isUnknown())
 		return PushValue(0);
 
 	if (S.isUnknown())

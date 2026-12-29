@@ -86,58 +86,72 @@ enum VMENU_FLAGS
 	VMENU_COMBOBOXEVENTMOUSE     = 31_bit, // посылать события мыши в диалоговую проц. для открытого комбобокса
 };
 
-struct menu_item
+namespace detail
 {
+	struct menu_item_functions
+	{
+	private:
+		void change_flags(this auto& Self, const bool Value, const LISTITEMFLAGS Bits) noexcept { flags::change(Self.Flags, Bits, Value); }
+
+	public:
+		void set_select(this auto& Self, const bool Value) noexcept { Self.change_flags(Value, LIF_SELECTED); }
+		void set_disable(this auto& Self, const bool Value) noexcept { Self.change_flags(Value, LIF_DISABLE); }
+		void set_grayed(this auto& Self, const bool Value) noexcept { Self.change_flags(Value, LIF_GRAYED); }
+		void set_check(this auto& Self, const bool Value) noexcept { Self.change_flags(false, 0xFFFF); Self.change_flags(Value, LIF_CHECKED); }
+		void set_check(this auto& Self, const wchar_t Char) noexcept { Self.change_flags(false, 0xFFFF); Self.change_flags(true, LIF_CHECKED | Char); }
+	};
+}
+
+struct menu_item_data : detail::menu_item_functions
+{
+	menu_item_data() = default;
+
+	menu_item_data(string Name_, LISTITEMFLAGS Flags_, DWORD AccelKey_ = {})
+		: Name{ std::move(Name_) }, Flags{ Flags_ }, AccelKey{ AccelKey_ }
+	{}
+
 	string Name;
 	LISTITEMFLAGS Flags{};
 	DWORD AccelKey{};
-
-	unsigned long long SetCheck()
-	{
-		Flags &= ~0xFFFF;
-		Flags |= LIF_CHECKED;
-		return Flags;
-	}
-
-	unsigned long long SetCustomCheck(wchar_t Char)
-	{
-		Flags &= ~0xFFFF;
-		Flags |= LIF_CHECKED | Char;
-		return Flags;
-	}
-
-	unsigned long long ClearCheck()
-	{
-		Flags &= ~0xFFFF;
-		Flags &= ~LIF_CHECKED;
-		return Flags;
-	}
-
-	LISTITEMFLAGS SetSelect(bool Value) { if (Value) Flags|=LIF_SELECTED; else Flags&=~LIF_SELECTED; return Flags;}
-	LISTITEMFLAGS SetDisable(bool Value) { if (Value) Flags|=LIF_DISABLE; else Flags&=~LIF_DISABLE; return Flags;}
-	LISTITEMFLAGS SetGrayed(bool Value) { if (Value) Flags|=LIF_GRAYED; else Flags&=~LIF_GRAYED; return Flags;}
 };
 
-struct menu_item_ex: menu_item
+struct menu_item_ex : detail::menu_item_functions
 {
 	menu_item_ex() = default;
 	NONCOPYABLE(menu_item_ex);
 	MOVABLE(menu_item_ex);
 
-	explicit menu_item_ex(const menu_item& Item)
-		: menu_item{ Item }
+	explicit menu_item_ex(string Name_, LISTITEMFLAGS Flags_ = {}, DWORD AccelKey_ = {})
+		: Name{ std::move(Name_) }, Flags{ Flags_ }, AccelKey{ AccelKey_ }
 	{}
 
-	explicit menu_item_ex(LISTITEMFLAGS Flags)
-		: menu_item{ string{}, Flags }
+	explicit menu_item_ex(const menu_item_data& Data)
+		: menu_item_ex{ Data.Name, Data.Flags, Data.AccelKey }
 	{}
 
-	template<typename T> requires (std::is_constructible_v<menu_item, T, LISTITEMFLAGS>)
-	explicit menu_item_ex(T&& Name, LISTITEMFLAGS Flags = 0)
-		: menu_item{ std::forward<T>(Name), Flags }
+	explicit menu_item_ex(LISTITEMFLAGS Flags_)
+		: menu_item_ex{ string{}, Flags_ }
 	{}
 
-	std::optional<segment> Annotation;
+	const string& get_name() const noexcept
+	{
+		return Name;
+	}
+
+	void set_name(string Name_) noexcept
+	{
+		Name = std::move(Name_);
+		VisualLength = InvalidVisualLength;
+	}
+
+private:
+	string Name;
+public:
+	LISTITEMFLAGS Flags{};
+	DWORD AccelKey{};
+	mutable int VisualLength{ InvalidVisualLength };
+	static constexpr auto InvalidVisualLength{ std::numeric_limits<decltype(VisualLength)>::min() };
+
 	std::any ComplexUserData;
 	intptr_t SimpleUserData{};
 
@@ -161,7 +175,7 @@ class VMenu final: public Modal
 	struct private_tag { explicit private_tag() = default; };
 
 public:
-	static vmenu_ptr create(string Title, std::span<menu_item const> Data, int MaxHeight = 0, DWORD Flags = 0, dialog_ptr ParentDialog = nullptr);
+	static vmenu_ptr create(string Title, std::span<menu_item_data const> Data, int MaxHeight = 0, DWORD Flags = 0, dialog_ptr ParentDialog = nullptr);
 
 	VMenu(private_tag, string Title, int MaxHeight, dialog_ptr ParentDialog);
 	~VMenu() override;
@@ -219,10 +233,10 @@ public:
 
 	intptr_t GetSimpleUserData(int Position = -1) const;
 
-	std::any* GetComplexUserData(int Position = -1);
-	const std::any* GetComplexUserData(int Position = -1) const
+	const std::any* GetComplexUserData(int Position = -1) const;
+	std::any* GetComplexUserData(int Position = -1)
 	{
-		return const_cast<VMenu*>(this)->GetComplexUserData(Position);
+		return const_cast<std::any*>(std::as_const(*this).GetComplexUserData(Position));
 	}
 	template<class T>
 	T* GetComplexUserDataPtr(int Position = -1)
@@ -250,6 +264,9 @@ public:
 	using extended_item_data_getter = std::function<bool(const menu_item_ex&, extended_item_data&)>;
 	using extended_item_data_setter = std::function<bool(menu_item_ex&, const extended_item_data&)>;
 	void RegisterExtendedDataProvider(extended_item_data_getter&& ExtendedDataGetter, extended_item_data_setter&& ExtendedDataSetter);
+
+	using item_annotation_provider = std::function<segment(const menu_item_ex&)>;
+	void RegisterItemAnnotationProvider(item_annotation_provider&& ItemAnnotationProvider);
 
 	int GetSelectPos() const { return SelectPos; }
 	int GetLastSelectPosResult() const { return SelectPosResult; }
@@ -288,7 +305,7 @@ public:
 	}
 
 	static FarListItem *MenuItem2FarList(const menu_item_ex *MItem, FarListItem *FItem);
-	static std::vector<string> AddHotkeys(std::span<menu_item> MenuItems);
+	static void DecorateItemsWithHotkeys(std::span<menu_item_data> Data, bool ShowAmpersand = false);
 	static bool ClickHandler(window* Menu, int MenuClick);
 
 	[[nodiscard]] int GetNaturalMenuWidth() const;
@@ -296,7 +313,7 @@ public:
 private:
 	friend struct menu_layout;
 
-	void init(std::span<menu_item const> Data, DWORD Flags);
+	void init(std::span<menu_item_data const> Data, DWORD Flags);
 
 	void DisplayObject() override;
 	void DrawMenu();
@@ -324,6 +341,7 @@ private:
 
 	[[nodiscard]] int CalculateTextAreaWidth() const;
 	[[nodiscard]] int GetItemVisualLength(const menu_item_ex& Item) const;
+	[[nodiscard]] int SafeGetItemAnnotationStart(const menu_item_ex& Item) const;
 
 	int GetItemPosition(int Position) const;
 	bool CheckKeyHiOrAcc(DWORD Key, int Type, bool Translate, bool ChangePos, int& NewPos);
@@ -361,6 +379,7 @@ private:
 	fixed_column_provider m_FixedColumnProvider;
 	extended_item_data_getter m_ExtendedDataGetter;
 	extended_item_data_setter m_ExtendedDataSetter;
+	item_annotation_provider m_ItemAnnotationProvider;
 	window_ptr CurrentWindow;
 	bool PrevCursorVisible{};
 	size_t PrevCursorSize{};

@@ -1,3 +1,71 @@
+drkns 2026-12-24 01:44:11+00:00 - build 364
+
+1. Format source code.
+
+2. Fix warnings.
+
+3. Refactoring.
+
+4. Simplify working with profiles.
+
+5. Minor UI fixes.
+
+6. Support peta- and exabytes.
+
+7. Fix codepage patching when 7z.dll isn't loaded yet.
+
+8. Update help.
+
+drkns 2026-12-19 13:22:59+00:00 - build 363
+
+1. Declutter settings dialog.
+
+2. Properly format help.
+
+3. Fix, improve and use read-only MultiSelectDialog when needed (e.g. for library info).
+
+4. Preserve user order in mask dialogs.
+
+5. Support ';' as mask separator.
+
+TrimHG 2026-12-09 09:35:00+10:00 - build 362
+
+1. Default to LZMA2 instead of LZMA for 7z archives.
+
+TrimHG 2026-12-09 06:50:00+10:00 - build 361
+
+1. Fix "Not implemented" (0x80004001) error when creating a Zip archive
+   with the LZMA2 method. Changing the archive format now always resets
+   the compression method to that archiver's default (7z -> LZMA,
+   zip -> Deflate).
+
+drkns 2026-11-14 18:54:31+00:00 - build 360
+
+1. 7z.dll v26.06.
+
+2. Correction of 346.
+
+shmuel 2026-10-20 11:59:31+03:00 - build 359
+
+1. Revert 358.
+
+shmuel 2026-10-19 22:07:59+03:00 - build 358
+
+1. Prevent a crash when the plugin panel is closed by a macro
+   while the "Add files to archive" dialog is open.
+
+drkns 2026-09-14 20:58:30+01:00 - build 357
+
+1. gh-1130: Enable hotkeys in UI comboboxes.
+
+MZK 2026-09-08 22:20:59-04:00
+
+1. Use `curl` and `tar` instead of Powershell cmdlets
+
+drkns 2026-09-05 10:40:10+01:00 - build 356
+
+1. 7z.dll v26.03.
+
 drkns 2026-05-10 17:01:23+01:00 - build 355
 
 1. 7z.dll v26.01.

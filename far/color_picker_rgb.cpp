@@ -42,13 +42,13 @@ THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include "console.hpp"
 #include "lang.hpp"
 #include "log.hpp"
+#include "uuids.far.dialogs.hpp"
 
 // Platform:
 #include "platform.hpp"
 
 // Common:
 #include "common/2d/algorithm.hpp"
-#include "common/view/zip.hpp"
 
 // External:
 #include "format.hpp"
@@ -528,7 +528,7 @@ intptr_t color_rgb_state::GetColorDlgProc(Dialog* Dlg, intptr_t Msg, intptr_t Pa
 
 					if (CustomColors != SavedCustomColors)
 					{
-						const auto Range = zip(SavedCustomColors, CustomColors, std::views::iota(0u));
+						const auto Range = std::views::zip(SavedCustomColors, CustomColors, std::views::iota(0u));
 						const auto Changed = [](auto const& Item){ return std::get<0>(Item) != std::get<1>(Item); };
 						const auto Index = [](auto const& Item){ return std::get<2>(Item); };
 
@@ -589,7 +589,7 @@ intptr_t color_rgb_state::GetColorDlgProc(Dialog* Dlg, intptr_t Msg, intptr_t Pa
 			const auto Slice = IsInverted? cube_size - 1 - Cube.Slice : Cube.Slice;
 			const auto Value = Slice * Multiplier;
 
-			Dlg->SendMessage(DM_SETTEXTPTR, cd_text_slice, UNSAFE_CSTR(channel_value(OuterValue + Value)));
+			set_dialog_item_text(Dlg, cd_text_slice, channel_value(OuterValue + Value));
 
 			Dlg->SendMessage(DM_ENABLE, cd_button_minus, ToPtr(Slice != (IsInverted? cube_size - 1 : 0)));
 			Dlg->SendMessage(DM_ENABLE, cd_button_plus, ToPtr(Slice != (IsInverted? 0 : cube_size - 1)));
@@ -744,6 +744,7 @@ static bool pick_color_rgb_tui(COLORREF& Color, [[maybe_unused]] std::array<COLO
 
 	Dlg->SetPosition({ -1, -1, DlgWidth, DlgHeight });
 	Dlg->SetHelp(L"ColorPickerRGB"sv);
+	Dlg->SetId(ColorPickerRGBId);
 	Dlg->Process();
 
 	if (Dlg->GetExitCode() != cd_button_ok)

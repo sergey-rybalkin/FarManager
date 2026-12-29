@@ -38,13 +38,11 @@ THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include "flink.hpp"
 
 // Internal:
-#include "imports.hpp"
 #include "config.hpp"
 #include "pathmix.hpp"
 #include "message.hpp"
 #include "lang.hpp"
 #include "dirmix.hpp"
-#include "treelist.hpp"
 #include "elevation.hpp"
 #include "cvtname.hpp"
 #include "global.hpp"
@@ -58,6 +56,7 @@ THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 // Platform:
 #include "platform.hpp"
 #include "platform.fs.hpp"
+#include "platform.imports.hpp"
 #include "platform.security.hpp"
 
 // Common:
@@ -270,7 +269,7 @@ bool CreateReparsePoint(string_view const Target, string_view const Object, Repa
 
 	if (any_of(Type, RP_SYMLINKDIR, RP_SYMLINKFILE))
 	{
-		if (imports.CreateSymbolicLinkW && !os::fs::exists(ObjectStatus))
+		if (os::imports.CreateSymbolicLinkW && !os::fs::exists(ObjectStatus))
 			return os::fs::CreateSymbolicLink(Object, Target, Type == RP_SYMLINKDIR? SYMBOLIC_LINK_FLAG_DIRECTORY : 0);
 	}
 
@@ -816,6 +815,7 @@ static string_view reparse_tag_to_string(DWORD ReparseTag)
 	TAG_STR(LX_FIFO)
 	TAG_STR(LX_CHR)
 	TAG_STR(LX_BLK)
+	TAG_STR(STORAGE_SYNC_FOLDER)
 	TAG_STR(WCI_LINK)
 	TAG_STR(WCI_LINK_1)
 	TAG_STR(DATALESS_CIM)
@@ -900,6 +900,8 @@ static string_view reparse_tag_to_string(DWORD ReparseTag)
 	TAG_STR(HUBSTOR_HSM)
 	TAG_STR(IMANAGE_HSM)
 	TAG_STR(EASEFILTER_HSM)
+	TAG_STR(PEER_GFS)
+	TAG_STR(AMZN_APPSTREAM)
 	TAG_STR(ACRONIS_HSM_0)
 	TAG_STR(ACRONIS_HSM_1)
 	TAG_STR(ACRONIS_HSM_2)

@@ -337,7 +337,7 @@ VMenu2::VMenu2(private_tag, int MaxHeight):
 {
 }
 
-vmenu2_ptr VMenu2::create(const string& Title, std::span<const menu_item> const Data, int MaxHeight, DWORD Flags)
+vmenu2_ptr VMenu2::create(const string& Title, std::span<const menu_item_data> const Data, int MaxHeight, DWORD Flags)
 {
 	auto VMenu2Ptr = std::make_shared<VMenu2>(private_tag(), MaxHeight);
 
@@ -438,7 +438,7 @@ int VMenu2::AddItem(const menu_item_ex& NewItem, int PosAdd)
 		PosAdd=n;
 
 
-	FarListInsert fli{ sizeof(fli), PosAdd, { NewItem.Flags, NewItem.Name.c_str(), NewItem.SimpleUserData } };
+	FarListInsert fli{ sizeof(fli), PosAdd, { NewItem.Flags, NewItem.get_name().c_str(), NewItem.SimpleUserData } };
 	if(SendMessage(DM_LISTINSERT, 0, &fli)<0)
 		return -1;
 
@@ -446,7 +446,6 @@ int VMenu2::AddItem(const menu_item_ex& NewItem, int PosAdd)
 
 	auto& Item = at(PosAdd);
 	Item.AccelKey=NewItem.AccelKey;
-	Item.Annotation = NewItem.Annotation;
 
 	Resize();
 	return n;

@@ -450,6 +450,7 @@ private:
 	const unsigned long long SearchInFirst;
 	const FindFilesOptions& m_Options;
 	const SearchReplaceDlgParams& m_SearchDlgParams;
+	intptr_t StepBackOffset{};
 	const bool UseFilter;
 	const bool m_PluginMode;
 
@@ -484,17 +485,9 @@ struct background_searcher::CodePageInfo
 
 	void initialize()
 	{
-		if (IsUtf16CodePage(CodePage))
-			MaxCharSize = 2;
-		else
-		{
-			CPINFO cpi;
-
-			if (!GetCPInfo(CodePage, &cpi))
-				cpi.MaxCharSize = 0; //Считаем, что ошибка и потом такие таблицы в поиске пропускаем
-
-			MaxCharSize = cpi.MaxCharSize;
-		}
+		MaxCharSize = IsUtf16CodePage(CodePage)?
+			2 :
+			GetCodePageMaxCharSize(CodePage);
 
 		LastSymbol = 0;
 		WordFound = false;
@@ -505,12 +498,6 @@ void background_searcher::InitInFileSearch()
 {
 	if (m_SearchDlgParams.IsSearchPatternEmpty())
 		return;
-
-	// Инициализируем буферы чтения из файла
-	const size_t readBufferSize = 65536;
-
-	readBufferA.resize(readBufferSize);
-	readBuffer.resize(readBufferSize);
 
 	if (!m_SearchDlgParams.Hex.value())
 	{
@@ -530,20 +517,8 @@ void background_searcher::InitInFileSearch()
 			else
 			{
 				// system codepages
-
-				// Windows 10-specific madness
-				const auto AnsiCp = encoding::codepage::ansi();
-				if (AnsiCp != CP_UTF8)
-				{
-					m_CodePages.emplace_back(AnsiCp);
-				}
-
-				const auto OemCp = encoding::codepage::oem();
-				if (OemCp != AnsiCp && OemCp != CP_UTF8)
-				{
-					m_CodePages.emplace_back(OemCp);
-				}
-
+				m_CodePages.emplace_back(encoding::codepage::real_ansi());
+				m_CodePages.emplace_back(encoding::codepage::real_oem());
 				m_CodePages.emplace_back(CP_UTF8);
 				m_CodePages.emplace_back(CP_UTF16LE);
 				m_CodePages.emplace_back(CP_UTF16BE);
@@ -564,6 +539,8 @@ void background_searcher::InitInFileSearch()
 		{
 			m_CodePages.emplace_back(CodePage);
 			m_Autodetection = CodePage == CP_DEFAULT;
+			if (m_Autodetection)
+				m_MaxCharSize = 3;
 		}
 
 		for (auto& i: m_CodePages)
@@ -577,6 +554,19 @@ void background_searcher::InitInFileSearch()
 		// Инициализируем данные для аглоритма поиска
 		m_HexSearcher.emplace(ALL_CONST_RANGE(m_SearchDlgParams.SearchBytes.value()));
 	}
+
+	// Step back a little more just in case (lengths of the pattern and the actually found string could be different)
+	const auto ArbitraryOverlapBytesCountJustInCase = 128;
+	static_assert(!(ArbitraryOverlapBytesCountJustInCase & 1));
+
+	StepBackOffset = m_SearchDlgParams.Hex.value()?
+		m_SearchDlgParams.SearchBytes.value().size() - 1 :
+		(m_MaxCharSize * m_SearchDlgParams.SearchStr.size()) + ArbitraryOverlapBytesCountJustInCase;
+
+	const auto ReadBufferSize = aligned_size(std::max(1uz, StepBackOffset * 2uz), 65536);
+
+	readBufferA.resize(ReadBufferSize);
+	readBuffer.resize(ReadBufferSize);
 }
 
 void background_searcher::ReleaseInFileSearch()
@@ -653,12 +643,9 @@ intptr_t FindFiles::AdvancedDlgProc(Dialog* Dlg, intptr_t Msg, intptr_t Param1, 
 	switch (Msg)
 	{
 		case DN_CLOSE:
-
 			if (Param1==AD_BUTTON_OK)
 			{
-				const auto Data = std::bit_cast<const wchar_t*>(Dlg->SendMessage(DM_GETCONSTTEXTPTR, AD_EDIT_SEARCHFIRST, nullptr));
-
-				if (Data && *Data && !CheckFileSizeStringFormat(Data))
+				if (const auto Data = get_dialog_item_text(Dlg, AD_EDIT_SEARCHFIRST); !Data.empty() && !CheckFileSizeStringFormat(Data))
 				{
 					Message(MSG_WARNING,
 						msg(lng::MFindFileAdvancedTitle),
@@ -714,11 +701,11 @@ intptr_t FindFiles::MainDlgProc(Dialog* Dlg, intptr_t Msg, intptr_t Param1, void
 		const int TitlePosition = 1;
 		const auto CpEnum = codepages::GetFavoritesEnumerator();
 		const auto Title = msg(std::ranges::any_of(CpEnum, [](auto const& i){ return i.second & CPST_FIND; })? lng::MFindFileSelectedCodePages : lng::MFindFileAllCodePages);
-		Dlg->GetAllItem()[FAD_COMBOBOX_CP].ListPtr->at(TitlePosition).Name = Title;
+		Dlg->GetAllItem()[FAD_COMBOBOX_CP].ListPtr->at(TitlePosition).set_name(Title);
 		FarListPos Position{ sizeof(Position) };
 		Dlg->SendMessage(DM_LISTGETCURPOS, FAD_COMBOBOX_CP, &Position);
 		if (Position.SelectPos == TitlePosition)
-			Dlg->SendMessage(DM_SETTEXTPTR, FAD_COMBOBOX_CP, UNSAFE_CSTR(Title));
+			set_dialog_item_text(Dlg, FAD_COMBOBOX_CP, Title);
 	};
 
 	switch (Msg)
@@ -735,7 +722,7 @@ intptr_t FindFiles::MainDlgProc(Dialog* Dlg, intptr_t Msg, intptr_t Param1, void
 			Dlg->SendMessage(DM_ENABLE,FAD_CHECKBOX_FUZZY,ToPtr(!Hex));
 			Dlg->SendMessage(DM_EDITUNCHANGEDFLAG,FAD_EDIT_TEXT,ToPtr(1));
 			Dlg->SendMessage(DM_EDITUNCHANGEDFLAG,FAD_EDIT_HEX,ToPtr(1));
-			Dlg->SendMessage(DM_SETTEXTPTR,FAD_TEXT_CP,const_cast<wchar_t*>(msg(lng::MFindFileCodePage).c_str()));
+			set_dialog_item_text(Dlg, FAD_TEXT_CP, msg(lng::MFindFileCodePage));
 			Dlg->SendMessage(DM_SETCOMBOBOXEVENT,FAD_COMBOBOX_CP,ToPtr(CBET_KEY));
 			const auto BottomLine = KeysToLocalizedText(KEY_SPACE, KEY_INS);
 			FarListTitles Titles{ sizeof(Titles), 0, nullptr, 0, BottomLine.c_str() };
@@ -760,12 +747,8 @@ intptr_t FindFiles::MainDlgProc(Dialog* Dlg, intptr_t Msg, intptr_t Param1, void
 			{
 				case FAD_BUTTON_FIND:
 				{
-					string Mask(std::bit_cast<const wchar_t*>(Dlg->SendMessage(DM_GETCONSTTEXTPTR, FAD_EDIT_MASK, nullptr)));
-
-					if (Mask.empty())
-						Mask = AllFilesMask;
-
-					return FileMaskForFindFile->assign(Mask);
+					const auto Mask = get_dialog_item_text(Dlg, FAD_EDIT_MASK);
+					return FileMaskForFindFile->assign(Mask.empty()? AllFilesMask : Mask);
 				}
 				case FAD_BUTTON_DRIVE:
 				{
@@ -1013,6 +996,58 @@ bool FindFiles::GetPluginFile(ArcListItem const* const ArcItem, const os::fs::fi
 	return nResult;
 }
 
+static bool search_utf16(
+	bytes_view const Data,
+	std::span<wchar_t> Buffer,
+	bool const BigEndian,
+	i_searcher const& Searcher,
+	bool const WholeWords,
+	bool const FirstBlock,
+	bool const LastBlock,
+	auto IsDivider
+)
+{
+	static_assert(sizeof(wchar_t) == 2 && std::endian::native == std::endian::little);
+
+	for (size_t Alignment = 0; Alignment != 2 && Alignment < Data.size(); ++Alignment)
+	{
+		const auto ByteCount = (Data.size() - Alignment) / sizeof(wchar_t) * sizeof(wchar_t);
+		if (!ByteCount)
+			continue;
+
+		if (BigEndian)
+			swap_bytes(Data.data() + Alignment, Buffer.data(), ByteCount, sizeof(wchar_t));
+		else
+			std::memcpy(Buffer.data(), Data.data() + Alignment, ByteCount);
+
+		string_view const Text(Buffer.data(), ByteCount / sizeof(wchar_t));
+		auto Where = Text;
+
+		while (!Where.empty())
+		{
+			const auto Found = Searcher.find_in(Where);
+			if (!Found)
+				break;
+
+			if (!WholeWords)
+				return true;
+
+			const auto [Offset, Size] = *Found;
+			const auto Position = Text.size() - Where.size() + Offset;
+			// Overlapping reads cover matches whose surrounding characters are outside this block.
+			const auto StartIsDivider = Position? IsDivider(Text[Position - 1]) : FirstBlock;
+			const auto End = Position + Size;
+			const auto EndIsDivider = End < Text.size()? IsDivider(Text[End]) : LastBlock;
+			if (StartIsDivider && EndIsDivider)
+				return true;
+
+			Where.remove_prefix(Offset + 1);
+		}
+	}
+
+	return false;
+}
+
 bool background_searcher::LookForString(string_view const FileName)
 {
 	const os::fs::file File(FileName, FILE_READ_DATA, os::fs::file_share_all, nullptr, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN);
@@ -1023,24 +1058,14 @@ bool background_searcher::LookForString(string_view const FileName)
 
 	if (m_Autodetection)
 	{
-		m_CodePages.front().CodePage = GetFileCodepage(File, encoding::codepage::ansi());
+		m_CodePages.front().CodePage = GetFileCodepage(File, encoding::codepage::real_ansi());
 		m_CodePages.front().initialize();
-		m_MaxCharSize = m_CodePages.front().MaxCharSize;
 	}
 
 	// Количество считанных из файла байт
 	size_t readBlockSize = 0;
 	// Количество прочитанных из файла байт
 	unsigned long long alreadyRead = 0;
-
-	// Step back a little more just in case (lengths of the pattern and the actually found string could be different)
-	const auto ArbitraryOverlapBytesCountJustInCase = 128;
-	static_assert(!(ArbitraryOverlapBytesCountJustInCase & 1));
-
-	// Смещение на которое мы отступили при переходе между блоками
-	const intptr_t StepBackOffset = m_SearchDlgParams.Hex.value()?
-		m_SearchDlgParams.SearchBytes.value().size() - 1 :
-		(m_MaxCharSize * m_SearchDlgParams.SearchStr.size()) + ArbitraryOverlapBytesCountJustInCase;
 
 	unsigned long long FileSize = 0;
 	// BUGBUG check result
@@ -1126,33 +1151,19 @@ bool background_searcher::LookForString(string_view const FileName)
 				// Перегоняем буфер в UTF-16
 				if (IsUtf16CodePage(i.CodePage))
 				{
-					// Вычисляем размер буфера в UTF-16
-					bufferCount = readBlockSize/sizeof(wchar_t);
+					if (search_utf16(
+						{ readBufferA.data(), readBlockSize },
+						readBuffer,
+						i.CodePage == CP_UTF16BE,
+						*m_TextSearcher,
+						m_SearchDlgParams.WholeWords.value(),
+						alreadyRead == readBlockSize,
+						IsLastBlock || (SearchInFirst && alreadyRead >= SearchInFirst),
+						FindFiles::IsWordDiv
+					))
+						return true;
 
-					// Выходим, если размер буфера меньше длины строки поиска
-					if (bufferCount < m_SearchDlgParams.SearchStr.size())
-						continue;
-
-					// Копируем буфер чтения в буфер сравнения
-					if (i.CodePage== CP_UTF16BE)
-					{
-						// Для UTF-16 (big endian) преобразуем буфер чтения в буфер сравнения
-						static_assert(std::endian::native == std::endian::little, "No way");
-						const auto EvenSize = readBlockSize / sizeof(char16_t) * sizeof(char16_t);
-						swap_bytes(readBufferA.data(), readBuffer.data(), EvenSize, sizeof(char16_t));
-						if (readBlockSize & 1)
-						{
-							readBuffer[EvenSize / sizeof(char16_t)] = make_integer<char16_t>('\0', static_cast<char>(readBufferA[readBlockSize - 1]));
-							++bufferCount;
-						}
-						// Устанавливаем буфер сравнения
-						buffer = readBuffer.data();
-					}
-					else
-					{
-						// Если поиск в UTF-16 (little endian), то используем исходный буфер
-						buffer = std::bit_cast<wchar_t*>(readBufferA.data());
-					}
+					continue;
 				}
 				else
 				{
@@ -1255,12 +1266,6 @@ bool background_searcher::LookForString(string_view const FileName)
 
 				if (!IsLastBlock)
 				{
-					if (IsUtf16CodePage(i.CodePage))
-					{
-						i.LastSymbol = readBuffer[bufferCount - StepBackOffset / sizeof(wchar_t) - 1];
-					}
-					else
-					{
 						// HERE BE DRAGONS
 
 						// We can't just go back an arbitrary number of bytes in case of UTF-8, because we might land in the middle of a character.
@@ -1272,7 +1277,7 @@ bool background_searcher::LookForString(string_view const FileName)
 						// so everything else is the number of decoded bytes which can be safely skipped on the next iteration.
 
 						// * 2 To make sure that we can decode at least one
-						bytes_view const TestStr(readBufferA.data() + readBlockSize - StepBackOffset, m_MaxCharSize * 2);
+						bytes_view const TestStr(readBufferA.data() + readBlockSize - StepBackOffset, i.MaxCharSize * 2);
 
 						encoding::diagnostics Diagnostics{ encoding::diagnostics::not_enough_data };
 						const auto TestStrChars = encoding::get_chars(i.CodePage, TestStr, readBuffer, &Diagnostics);
@@ -1281,7 +1286,6 @@ bool background_searcher::LookForString(string_view const FileName)
 
 						// Запоминаем последний символ блока
 						i.LastSymbol = readBuffer[TestStrChars - Diagnostics.PartialOutput];
-					}
 				}
 			}
 		}
@@ -1455,11 +1459,11 @@ intptr_t FindFiles::FindDlgProc(Dialog* Dlg, intptr_t Msg, intptr_t Param1, void
 			const auto refresh_status = [&]
 			{
 				const auto strDataStr = far::vformat(msg(lng::MFindFileFound), m_FileCount, m_DirCount);
-				Dlg->SendMessage(DM_SETTEXTPTR, FD_SEPARATOR1, UNSAFE_CSTR(strDataStr));
+				set_dialog_item_text(Dlg, FD_SEPARATOR1, strDataStr);
 
 				if (m_Searcher->Finished())
 				{
-					Dlg->SendMessage(DM_SETTEXTPTR, FD_TEXT_STATUS, {});
+					set_dialog_item_text(Dlg, FD_TEXT_STATUS, {});
 				}
 				else
 				{
@@ -1475,14 +1479,14 @@ intptr_t FindFiles::FindDlgProc(Dialog* Dlg, intptr_t Msg, intptr_t Param1, void
 									: m_SearchDlgParams.SearchStr, 10)))
 							+ L' ' + strFM;
 
-						Dlg->SendMessage(DM_SETTEXTPTR, FD_TEXT_STATUS_PERCENTS, UNSAFE_CSTR(far::format(L"{:3}%"sv, m_Percent)));
+						set_dialog_item_text(Dlg, FD_TEXT_STATUS_PERCENTS, far::format(L"{:3}%"sv, m_Percent));
 					}
 
 					SMALL_RECT Rect;
 					Dlg->SendMessage(DM_GETITEMPOSITION, FD_TEXT_STATUS, &Rect);
 
 					inplace::truncate_center(strFM, Rect.Right - Rect.Left + 1);
-					Dlg->SendMessage(DM_SETTEXTPTR, FD_TEXT_STATUS, UNSAFE_CSTR(strFM));
+					set_dialog_item_text(Dlg, FD_TEXT_STATUS, strFM);
 				}
 
 				if (m_LastFoundNumber)
@@ -1523,10 +1527,10 @@ intptr_t FindFiles::FindDlgProc(Dialog* Dlg, intptr_t Msg, intptr_t Param1, void
 
 				SCOPED_ACTION(Dialog::suppress_redraw)(Dlg);
 				const auto strMessage = far::vformat(msg(lng::MFindFileDone), m_FileCount, m_DirCount);
-				Dlg->SendMessage(DM_SETTEXTPTR, FD_SEPARATOR1, nullptr);
-				Dlg->SendMessage(DM_SETTEXTPTR, FD_TEXT_STATUS, UNSAFE_CSTR(strMessage));
-				Dlg->SendMessage(DM_SETTEXTPTR, FD_TEXT_STATUS_PERCENTS, nullptr);
-				Dlg->SendMessage(DM_SETTEXTPTR, FD_BUTTON_STOP, const_cast<wchar_t*>(msg(lng::MFindFileCancel).c_str()));
+				set_dialog_item_text(Dlg, FD_SEPARATOR1, {});
+				set_dialog_item_text(Dlg, FD_TEXT_STATUS, strMessage);
+				set_dialog_item_text(Dlg, FD_TEXT_STATUS_PERCENTS, {});
+				set_dialog_item_text(Dlg, FD_BUTTON_STOP, msg(lng::MFindFileCancel));
 				ConsoleTitle::SetFarTitle(strMessage);
 
 				Dlg->SendMessage(DM_ENABLEREDRAW, 1, nullptr);
@@ -2002,6 +2006,10 @@ void FindFiles::OpenFile(string_view const SearchFileName, int OpenKey, const Fi
 			ProcessExternal(externalCommand, SearchFileName, FileNameOnly, PluginMode, PathOnly);
 			Dlg->Show();
 		}
+	}
+	else
+	{
+		Dlg->Show();
 	}
 
 	console.SetTitle(strOldTitle);
@@ -2748,7 +2756,10 @@ bool FindFiles::FindFilesProcess()
 			};
 
 			// BUGBUG
+WARNING_PUSH()
+WARNING_DISABLE_CLANG("-Wlifetime-safety-dangling-field")
 			m_Searcher = &BC;
+WARNING_POP()
 
 			// Надо бы показать диалог, а то инициализация элементов запаздывает
 			// иногда при поиске и первые элементы не добавляются
@@ -3074,7 +3085,7 @@ FindFiles::FindFiles():
 			{ DI_RADIOBUTTON, {{ContainingTextX1, 5 }, {ContainingTextX2, 5 }}, DIF_GROUP, ContainingText, },
 			{ DI_RADIOBUTTON, {{ContainingHexX1,  5 }, {ContainingHexX2,  5 }}, DIF_NONE, ContainingHex, },
 			{ DI_TEXT,        {{5,                7 }, {0,                7 }}, DIF_NONE, },
-			{ DI_COMBOBOX,    {{5,                8 }, {DlgWidth-4-2,     8 }}, DIF_DROPDOWNLIST, },
+			{ DI_COMBOBOX,    {{5,                8 }, {DlgWidth-4-2,     8 }}, DIF_DROPDOWNLIST | DIF_LISTWRAPMODE | DIF_LISTAUTOHIGHLIGHT, },
 			{ DI_TEXT,        {{-1,               9 }, {0,                9 }}, DIF_SEPARATOR, },
 			{ DI_CHECKBOX,    {{5,                10}, {0,                10}}, DIF_NONE, msg(lng::MFindFileCase), },
 			{ DI_CHECKBOX,    {{5,                11}, {0,                11}}, DIF_NONE, msg(lng::MFindFileWholeWords), },
@@ -3087,7 +3098,7 @@ FindFiles::FindFiles():
 			{ DI_TEXT,        {{-1,               14}, {0,                14}}, DIF_SEPARATOR, },
 			{ DI_VTEXT,       {{39,               9 }, {39,               14}}, DIF_SEPARATORUSER, },
 			{ DI_TEXT,        {{5,                15}, {0,                15}}, DIF_NONE, msg(lng::MFindFileSearchArea), },
-			{ DI_COMBOBOX,    {{5,                16}, {36,               16}}, DIF_DROPDOWNLIST | DIF_LISTNOAMPERSAND, },
+			{ DI_COMBOBOX,    {{5,                16}, {36,               16}}, DIF_DROPDOWNLIST | DIF_LISTWRAPMODE | DIF_LISTNOAMPERSAND, },
 			{ DI_CHECKBOX,    {{41,               16}, {0,                16}}, DIF_AUTOMATION, msg(lng::MFindFileUseFilter), },
 			{ DI_TEXT,        {{-1,               17}, {0,                17}}, DIF_SEPARATOR, },
 			{ DI_BUTTON,      {{0,                18}, {0,                18}}, DIF_CENTERGROUP | DIF_DEFAULTBUTTON, msg(lng::MFindFileFind), },
@@ -3260,3 +3271,119 @@ void find_files()
 {
 	FindFiles();
 }
+
+#ifdef ENABLE_TESTS
+
+#include "testing.hpp"
+
+TEST_CASE("findfile.utf16_search")
+{
+	const auto IsDivider = [](wchar_t const Char) { return Char == L' '; };
+
+	for (const auto BigEndian: { false, true })
+	{
+		for (const auto Prefix: { 0uz, 1uz })
+		{
+			const auto Encode = [&](string_view const Text)
+			{
+				bytes Result(Prefix, std::byte{ 0x7f });
+
+				for (auto Char: Text)
+				{
+					if (BigEndian)
+						Char = std::byteswap(Char);
+
+					Result.push_back(extract_integer<std::byte, 0>(Char));
+					Result.push_back(extract_integer<std::byte, 1>(Char));
+				}
+
+				return Result;
+			};
+
+			exact_searcher const Searcher(L"abc"sv, false);
+
+			const auto Match = [&](bytes_view const Data, bool const WholeWords, bool const FirstBlock, bool const LastBlock)
+			{
+				std::vector<wchar_t> Buffer(Data.size());
+				return search_utf16(Data, Buffer, BigEndian, Searcher, WholeWords, FirstBlock, LastBlock, IsDivider);
+			};
+
+			{
+				const auto Text = Encode(L"  abc "sv);
+				REQUIRE(Match(Text, false, true, true));
+				REQUIRE(Match(Text, true, true, true));
+				REQUIRE_FALSE(Match(Text.substr(0, Text.size() - 3), false, true, false));
+				REQUIRE_FALSE(Match(Text.substr(0, Text.size() - 2), true, true, false));
+				REQUIRE(Match(Text.substr(1), true, false, true));
+
+				std::vector<wchar_t> Buffer(Text.size());
+
+				icase_searcher const IcaseSearcher(L"ABC"sv, false);
+				REQUIRE(search_utf16(Text, Buffer, BigEndian, IcaseSearcher, false, true, true, IsDivider));
+
+				fuzzy_ic_searcher const FuzzySearcher(L"ÄBÇ"sv, false);
+				REQUIRE(search_utf16(Text, Buffer, BigEndian, FuzzySearcher, true, true, true, IsDivider));
+			}
+
+			{
+				const auto AtEnd = Encode(L"abc"sv);
+				REQUIRE(Match(AtEnd, true, true, true));
+				REQUIRE_FALSE(Match(AtEnd.substr(Prefix), true, false, true));
+			}
+
+			{
+				const auto Embedded = Encode(L"xabcx"sv);
+				REQUIRE_FALSE(Match(Embedded, true, true, true));
+			}
+
+			{
+				const auto NoEndDelimiter = Encode(L" abcX"sv);
+				REQUIRE_FALSE(Match(NoEndDelimiter, true, true, true));
+			}
+
+			{
+				auto Partial = Encode(L"ab"sv);
+				Partial.push_back(std::byte{ 0x63 });
+				REQUIRE_FALSE(Match(Partial, false, true, true));
+			}
+		}
+	}
+}
+
+TEST_CASE("findfile.utf16_search_block_boundary")
+{
+	constexpr auto BlockSize = 65536uz;
+	const auto IsDivider = [](wchar_t const Char) { return Char == L' '; };
+	exact_searcher const Searcher(L"ですか"sv, false);
+
+	for (const auto BigEndian: { false, true })
+	{
+		for (const auto WordOffset: { BlockSize - 3, BlockSize - 4 })
+		{
+			for (const auto Overlap: { 134uz, 137uz })
+			{
+				std::vector Data(BlockSize + 10, std::byte{ 0x7f });
+				size_t Offset = WordOffset - 2;
+
+				for (auto Char: L" ですか "sv)
+				{
+					if (BigEndian)
+						Char = std::byteswap(Char);
+
+					Data[Offset++] = extract_integer<std::byte, 0>(Char);
+					Data[Offset++] = extract_integer<std::byte, 1>(Char);
+				}
+
+				std::vector<wchar_t> Buffer(BlockSize);
+
+				for (const auto WholeWords: { false, true })
+				{
+					REQUIRE_FALSE(search_utf16({ Data.data(), BlockSize }, Buffer, BigEndian, Searcher, WholeWords, true, false, IsDivider));
+					REQUIRE(search_utf16({ Data.data() + BlockSize - Overlap, Data.size() - BlockSize + Overlap }, Buffer, BigEndian, Searcher, WholeWords, false, true, IsDivider));
+				}
+			}
+		}
+	}
+}
+
+#endif

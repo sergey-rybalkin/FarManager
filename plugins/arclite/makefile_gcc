@@ -1,5 +1,5 @@
 NAME = arclite
-VERSION_7Z=26.01
+VERSION_7Z=26.06
 
 PRECOMPILED_HEADER=headers
 DISABLEAUTODEPS = 1
@@ -65,7 +65,12 @@ ifdef USEDEP
 include $(OBJDIR)/$(NAME).dep
 endif
 
-CPPFLAGS += -Wno-non-virtual-dtor -Wno-error=pedantic
+# This should be the default one day
+CPPFLAGS += -Werror=old-style-cast
+# This is ok for COM
+CPPFLAGS += -Wno-non-virtual-dtor
+# BUGBUG
+CPPFLAGS += -Wno-cast-align
 
 include ../makefile_gcc_target_inc
 

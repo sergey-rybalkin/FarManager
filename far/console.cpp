@@ -37,7 +37,6 @@ THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include "console.hpp"
 
 // Internal:
-#include "imports.hpp"
 #include "colormix.hpp"
 #include "interf.hpp"
 #include "strmix.hpp"
@@ -50,6 +49,7 @@ THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include "main.hpp"
 
 // Platform:
+#include "platform.imports.hpp"
 #include "platform.version.hpp"
 
 // Common:
@@ -477,7 +477,7 @@ protected:
 	public:
 		NONCOPYABLE(stream_buffer_overrider);
 
-		stream_buffer_overrider(std::wios& Stream, int const HandleType, std::optional<FarColor> const Color = {}):
+		stream_buffer_overrider(std::wios& Stream, int const HandleType, FarColor const* Color = {}):
 			m_Buf(GetStdHandle(HandleType)),
 			m_Override(Stream, m_Buf)
 		{
@@ -495,12 +495,11 @@ protected:
 	public:
 		NONCOPYABLE(stream_buffers_overrider);
 
-		stream_buffers_overrider():
-			m_ErrorColor(fg_color(F_LIGHTRED)),
+		explicit stream_buffers_overrider(FarColor const& ErrorColor = fg_color(F_LIGHTRED)):
 			m_In(std::wcin, STD_INPUT_HANDLE),
 			m_Out(std::wcout, STD_OUTPUT_HANDLE),
-			m_Err(std::wcerr, STD_ERROR_HANDLE, m_ErrorColor),
-			m_Log(std::wclog, STD_ERROR_HANDLE, m_ErrorColor)
+			m_Err(std::wcerr, STD_ERROR_HANDLE, &ErrorColor),
+			m_Log(std::wclog, STD_ERROR_HANDLE, &ErrorColor)
 		{
 		}
 
@@ -512,7 +511,6 @@ protected:
 			return Color;
 		}
 
-		FarColor m_ErrorColor;
 		stream_buffer_overrider m_In, m_Out, m_Err, m_Log;
 	};
 
@@ -1020,7 +1018,7 @@ protected:
 			return Hkl;
 
 		wchar_t Buffer[KL_NAMELENGTH];
-		if (!imports.GetConsoleKeyboardLayoutNameW(Buffer))
+		if (!os::imports.GetConsoleKeyboardLayoutNameW(Buffer))
 		{
 			// This API is unsupported and looks like they broke it in Windows 10 entirely.
 			// Moreover, the error code is also broken (see microsoft/terminal#14479),
@@ -1593,7 +1591,7 @@ protected:
 			if (Was == Is)
 				continue;
 
-			append(Str, Is > Was? i.On : i.Off, L';');
+			append(Str, Is? i.On : i.Off, L';');
 		}
 
 		// We should only enter this function if the style has changed, and it should add or remove at least something,
@@ -1948,8 +1946,10 @@ protected:
 				// Saving, restoring and moving down seems to be more reliable.
 				// Words cannot describe how much I despise VT.
 
-				// Save cursor position
-				Str = CSI "m" ANSISYSSC L""sv;
+				Str =
+					CSI "m"         // Reset colors
+					ESC "#5"        // Anyone can screw up line dimensions at any time
+					ANSISYSSC ""sv; // Save cursor position
 
 				foreign_blocks_list ForeignBlocksList;
 
@@ -1961,6 +1961,8 @@ protected:
 							ANSISYSRC // Restore cursor position
 							CSI L"1B" // Move cursor down
 							ANSISYSSC // Save again
+
+							ESC "#5" // Anyone can screw up line dimensions at any time
 
 							// conhost used to preserve colors after ANSISYSRC, but it is not the case anymore (see terminal#14612)
 							// Explicitly reset them here for consistency across implementations.
@@ -2191,7 +2193,7 @@ protected:
 				const auto ResponseData = query_vt(Request);
 				if (ResponseData.empty())
 				{
-					LOGWARNING(L"OSC 4 query is not supported"sv, Request);
+					LOGWARNING(L"OSC 4 query is not supported"sv);
 					return 0;
 				}
 
@@ -2309,11 +2311,11 @@ protected:
 
 		static bool GetPaletteNT(std::array<COLORREF, 256>& Palette)
 		{
-			if (!imports.GetConsoleScreenBufferInfoEx)
+			if (!os::imports.GetConsoleScreenBufferInfoEx)
 				return false;
 
 			CONSOLE_SCREEN_BUFFER_INFOEX csbi{ sizeof(csbi) };
-			if (!imports.GetConsoleScreenBufferInfoEx(::console.GetOutputHandle(), &csbi))
+			if (!os::imports.GetConsoleScreenBufferInfoEx(::console.GetOutputHandle(), &csbi))
 			{
 				LOGERROR(L"GetConsoleScreenBufferInfoEx(): {}"sv, os::last_error());
 				return false;
@@ -2341,13 +2343,13 @@ protected:
 
 		static bool SetPaletteNT(std::array<COLORREF, 256> const& Palette)
 		{
-			if (!imports.GetConsoleScreenBufferInfoEx)
+			if (!os::imports.GetConsoleScreenBufferInfoEx)
 				return false;
 
 			const auto Output = ::console.GetOutputHandle();
 
 			CONSOLE_SCREEN_BUFFER_INFOEX csbi{ sizeof(csbi) };
-			if (!imports.GetConsoleScreenBufferInfoEx(Output, &csbi))
+			if (!os::imports.GetConsoleScreenBufferInfoEx(Output, &csbi))
 			{
 				LOGERROR(L"GetConsoleScreenBufferInfoEx(): {}"sv, os::last_error());
 				return false;
@@ -2360,7 +2362,7 @@ protected:
 
 			std::ranges::copy(NtPalette, std::begin(csbi.ColorTable));
 
-			if (!imports.SetConsoleScreenBufferInfoEx(Output, &csbi))
+			if (!os::imports.SetConsoleScreenBufferInfoEx(Output, &csbi))
 			{
 				LOGERROR(L"SetConsoleScreenBufferInfoEx(): {}"sv, os::last_error());
 				return false;
@@ -2560,7 +2562,13 @@ protected:
 		if (m_QueuedKeys.wRepeatCount)
 			m_QueuedKeys = {};
 
-		return FlushConsoleInputBuffer(GetInputHandle()) != FALSE;
+		if (!FlushConsoleInputBuffer(GetInputHandle()))
+		{
+			LOGERROR(L"FlushConsoleInputBuffer(): {}"sv, os::last_error());
+			return false;
+		}
+
+		return true;
 	}
 
 	bool console::GetNumberOfInputEvents(size_t& NumberOfEvents) const
@@ -2570,6 +2578,8 @@ protected:
 			NumberOfEvents = m_QueuedKeys.wRepeatCount + dwNumberOfEvents;
 			return true;
 		}
+		else
+			LOGERROR(L"GetNumberOfConsoleInputEvents: {}"sv, os::last_error());
 
 		if (!m_QueuedKeys.wRepeatCount)
 			return false;
@@ -2902,11 +2912,11 @@ protected:
 #ifdef _WIN64
 		return false;
 #else
-		if (!imports.GetConsoleScreenBufferInfoEx)
+		if (!os::imports.GetConsoleScreenBufferInfoEx)
 			return true;
 
 		CONSOLE_SCREEN_BUFFER_INFOEX csbiex{ sizeof(csbiex) };
-		if (!imports.GetConsoleScreenBufferInfoEx(GetOutputHandle(), &csbiex))
+		if (!os::imports.GetConsoleScreenBufferInfoEx(GetOutputHandle(), &csbiex))
 		{
 			LOGWARNING(L"GetConsoleScreenBufferInfoEx(): {}"sv, os::last_error());
 			return true;

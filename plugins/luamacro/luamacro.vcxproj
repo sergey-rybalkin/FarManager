@@ -6,7 +6,7 @@
     <ConfigurationType>DynamicLibrary</ConfigurationType>
   </PropertyGroup>
   <PropertyGroup Label="UserMacros">
-    <VersionLuaSDK>20250712</VersionLuaSDK>
+    <VersionLuaSDK>20260801</VersionLuaSDK>
     <DirBit Condition="'$(Platform)'=='Win32'">32</DirBit>
     <DirBit Condition="'$(Platform)'=='x64'">64</DirBit>
     <DirBit Condition="'$(Platform)'=='ARM64'">ARM64</DirBit>
@@ -48,5 +48,14 @@
       <Project>{9ff87075-f1e1-410b-818c-2823396fe24f}</Project>
     </ProjectReference>
   </ItemGroup>
+  <ItemGroup>
+    <LuaTestFiles Include="test\*.lua" />
+  </ItemGroup>
+  <Target Name="CopyLuaTest" AfterTargets="Build">
+    <Copy SourceFiles="@(LuaTestFiles)" DestinationFolder="$(OutDir)test" SkipUnchangedFiles="true" />
+  </Target>
+  <Target Name="CleanLuaTest" AfterTargets="Clean">
+    <RemoveDir Directories="$(OutDir)test" />
+  </Target>
   <Import Project="$(ProjectDir)..\..\_build\vc\config\common.targets" />
 </Project>

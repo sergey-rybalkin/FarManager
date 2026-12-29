@@ -1,4 +1,446 @@
 --------------------------------------------------------------------------------
+shmuel 2026-12-24 22:13:05+02:00 - build 6773
+
+1. Macro: clean up lifetime, guards, flag types, and dead code.
+
+--------------------------------------------------------------------------------
+shmuel 2026-12-24 20:41:51+02:00 - build 6772
+
+1. Macro: fix AssignMacroDlgProc, GetMacroSettings, and CheckEditSelected bugs.
+
+--------------------------------------------------------------------------------
+drkns 2026-12-24 01:45:18+00:00 - build 6771
+
+1. Fix incorrect reverse list / menu sort.
+
+2. Sync attribute characters with Arclite.
+
+--------------------------------------------------------------------------------
+shmuel 2026-12-22 20:29:57+02:00 - build 6770
+
+1. MacroAPI: fix fallback return values, parameter checks, and edge cases.
+
+--------------------------------------------------------------------------------
+shmuel 2026-12-22 15:09:03+02:00 - build 6769
+
+1. MacroAPI: fix sorting and separator handling in menushowFunc.
+
+--------------------------------------------------------------------------------
+shmuel 2026-12-22 00:58:51+02:00 - build 6768
+
+1. MacroAPI: fix potential crashes and undefined behavior.
+
+--------------------------------------------------------------------------------
+shmuel 2026-12-16 12:20:04+02:00 - build 6767
+
+1. Minor refactoring.
+
+--------------------------------------------------------------------------------
+shmuel 2026-12-16 11:48:49+02:00 - build 6766
+
+1. Correction of 6752: reverse regex search when cursor is beyond EOL.
+
+--------------------------------------------------------------------------------
+drkns 2026-12-11 17:44:12+00:00 - build 6765
+
+1. Add UUIDs to all color pickers.
+
+2. Add hotkeys to far:regex and far:error.
+
+3. Improve regex exception messages.
+
+4. Add 'Go to' button to far:regex.
+
+--------------------------------------------------------------------------------
+yjh 2026-12-10 21:13:23+03:00 - build 6764
+
+1. SQlite v3.55.0
+
+--------------------------------------------------------------------------------
+drkns 2026-12-10 17:28:19+00:00 - build 6763
+
+1. Continue 6762.
+
+--------------------------------------------------------------------------------
+drkns 2026-12-08 23:58:04+00:00 - build 6762
+
+1. gh-1145: Filters menu: too wide first column broke column dividers between custom filters and file types.
+
+--------------------------------------------------------------------------------
+drkns 2026-12-01 18:12:16+00:00 - build 6761
+
+1. Add more reparse tags.
+
+2. Update help.
+
+3. Add UUIDs to color picker, far:regex, far:error.
+
+4. Adjust combobox flags in a few places.
+
+5. Move hardcoded UI strings to lng.
+
+--------------------------------------------------------------------------------
+drkns 2026-11-29 09:55:30+00:00 - build 6760
+
+1. Rework tree panel and find folder
+  - Can now be turned on or off in options - tree settings
+  - All caches are now stored in local profile
+  - More compact cache format
+  - Performance optimizations, inspired by gh-1140
+  - Numerous bugs fixed.
+
+2. Refactoring.
+
+--------------------------------------------------------------------------------
+shmuel 2026-11-28 15:28:26+02:00 - build 6759
+
+1. MacroAPI: fix Editor.InsStr.
+
+--------------------------------------------------------------------------------
+drkns 2026-11-26 20:41:15+00:00 - build 6758
+
+1. gh-1142: Improvements to Text Search in Files.
+   Look for unaligned UTF-16 text as well.
+
+--------------------------------------------------------------------------------
+olegfedko 2026-11-25 17:00:00+03:00 - build 6757
+
+1. User menu items can be hidden by a "Show" condition:
+     * always
+     * has selection
+     * current is a file  (with an optional file mask)
+     * current is a folder (with an optional file mask)
+   Use Ctrl+H in the menu to show or hide filtered items.
+
+--------------------------------------------------------------------------------
+drkns 2026-11-21 21:18:03+00:00 - build 6756
+
+1. 0004118: ANSI escape sequences in background mess up interface.
+
+--------------------------------------------------------------------------------
+drkns 2026-11-20 20:27:16+00:00 - build 6755
+
+1. Do not set editor state to modified when pasting from empty clipboard.
+
+2. Warnings.
+
+--------------------------------------------------------------------------------
+shmuel 2026-11-18 21:59:53+02:00 - build 6754
+
+1. RegExp: support scoped inline modifiers and atomic groups.
+
+   Add scoped inline flag modifiers (?imsx-imsx) / (?imsx-imsx:pattern) and
+   non-backtracking atomic groups (?>pattern) to the RegExp engine.
+
+--------------------------------------------------------------------------------
+shmuel 2026-11-12 17:44:14+02:00 - build 6753
+
+1. Editor: Do not reset last search state when a match is not found
+
+   Clearing cached match coordinates on search failure caused repeated
+   Shift-F7/Alt-F7 searches on a single occurrence to alternate between
+   "Not found" and re-selecting the same match.
+
+--------------------------------------------------------------------------------
+shmuel 2026-11-11 22:53:35+02:00 - build 6752
+
+1. Editor: Advance past previous match in repeated search operations
+
+   The search starting point in repeated operations (Shift-F7, Alt-F7)
+   now takes the previous match length into consideration rather than
+   naively incrementing/decrementing the cursor position.
+
+--------------------------------------------------------------------------------
+drkns 2026-11-09 23:38:27+00:00 - build 6751
+
+1. Fix Find file crash on really long strings.
+
+--------------------------------------------------------------------------------
+shmuel 2026-11-02 13:19:02+02:00 - build 6750
+
+1. Revert the previous commit. It caused stack overflow with picture.lua.
+
+--------------------------------------------------------------------------------
+shmuel 2026-11-02 09:06:56+02:00 - build 6749
+
+1. Streamlined the QuickView update fix from build 6748.
+
+--------------------------------------------------------------------------------
+shmuel 2026-10-30 19:58:27+02:00 - build 6748
+
+1. Fix FCTL_REDRAWPANEL when one of the panels is the QuickView panel.
+
+   When FCTL_REDRAWPANEL changed CurrentItem, the QuickView panel didn't update.
+   Test case: lua:panel.RedrawPanel(nil, 1, {CurrentItem=15})
+
+--------------------------------------------------------------------------------
+drkns 2026-10-27 20:23:58+00:00 - build 6747
+
+1. Correction of 6702.1.
+
+--------------------------------------------------------------------------------
+drkns 2026-10-27 17:41:50+00:00 - build 6746
+
+1. Workaround for another bizarre conhost bug.
+
+2. Refactoring.
+
+--------------------------------------------------------------------------------
+yjh 2026-10-17 13:46:22+03:00 - build 6745
+
+1. SQlite v3.54.1
+
+--------------------------------------------------------------------------------
+yjh 2026-10-10 08:24:09+03:00 - build 6744
+
+1. SQlite v3.54.0
+
+--------------------------------------------------------------------------------
+drkns 2026-10-08 20:38:41+01:00 - build 6743
+
+1. Refactoring.
+
+--------------------------------------------------------------------------------
+drkns 2026-10-06 21:05:50+01:00 - build 6742
+
+1. Correction of 6741.1.
+
+--------------------------------------------------------------------------------
+drkns 2026-10-02 17:19:44+01:00 - build 6741
+
+1. Add '*' shortcut to Attributes dialog.
+
+2. Refactoring.
+
+--------------------------------------------------------------------------------
+BitoLabs 2026-09-26 19:58:45+01:00 - build 6740
+
+1. gh-1133: Fix Panel::ExecFolder() to ensure correct behavior for SameFolder plugin
+
+  * When passive panel is in non-file mode (Info, etc), SameFolder had no effect
+  * When passive panel is hidden (Ctrl+F1/F2), SameFolder did not un-hide it
+
+--------------------------------------------------------------------------------
+drkns 2026-09-25 18:58:09+01:00 - build 6739
+
+1. Refactoring, clean up tvar.*pp.
+
+--------------------------------------------------------------------------------
+zeroes 2026-09-23 17:23:27+03:00 - build 6738
+
+1. gh-1132 / Mantis#4116: redraw Find dialog after running an association.
+
+--------------------------------------------------------------------------------
+zeroes 2026-09-21 21:45:27+03:00 - build 6737
+
+1. gh-1131: fix newline rendering in database error messages
+
+--------------------------------------------------------------------------------
+drkns 2026-09-20 09:20:27+01:00 - build 6736
+
+1. Clarify Message logic in corner cases.
+
+--------------------------------------------------------------------------------
+drkns 2026-09-18 21:47:54+01:00 - build 6735
+
+1. From Shmuel: correction of 6725.
+
+--------------------------------------------------------------------------------
+drkns 2026-09-17 21:44:09+01:00 - build 6734
+
+1. From Shmuel: correction of 6725.
+
+--------------------------------------------------------------------------------
+drkns 2026-09-12 22:51:16+01:00 - build 6733
+
+1. Plugin API: ensure that Menu BreakCode is set to -1 when Menu was cancelled.
+
+--------------------------------------------------------------------------------
+drkns 2026-09-10 18:53:32+01:00 - build 6732
+
+1. Refactoring.
+
+--------------------------------------------------------------------------------
+drkns 2026-08-28 01:58:45+01:00 - build 6731
+
+1. Refactoring.
+
+--------------------------------------------------------------------------------
+drkns 2026-08-16 19:37:18+01:00 - build 6730
+
+1. Refactoring.
+
+--------------------------------------------------------------------------------
+drkns 2026-08-16 11:54:14+01:00 - build 6729
+
+1. Refactoring.
+
+--------------------------------------------------------------------------------
+MZK 2026-08-15 21:09:46-04:00 - build 6728
+
+1. Clarify `DecorateItemsWithHotkeys`.
+
+2. Bump GCC version to 14 and Clang version to 19.
+
+3. Refactoring.
+
+--------------------------------------------------------------------------------
+drkns 2026-08-11 21:39:09+01:00 - build 6727
+
+1. Fix user screen color in corner cases.
+
+--------------------------------------------------------------------------------
+drkns 2026-08-08 15:11:37+01:00 - build 6726
+
+1. Refactoring.
+
+--------------------------------------------------------------------------------
+drkns 2026-07-26 21:52:14+01:00 - build 6725
+
+1. From Shmuel: #0002855: Fix Ctrl-<Gray +>, Alt-<Gray +> for names with paths.
+
+--------------------------------------------------------------------------------
+yjh 2026-07-25 11:44:55+03:00 - build 6724
+
+1. SQLite v3.53.4
+
+--------------------------------------------------------------------------------
+drkns 2026-07-21 19:57:24+01:00 - build 6723
+
+1. Continue fullwidth-aware rendering.
+
+2. Refactoring.
+
+--------------------------------------------------------------------------------
+MZK 2026-07-18 21:23:19-04:00 - build 6722
+
+1. Clarified `VMenu::AddHotkeys` and renamed it to `DecorateItemsWithHotkeys`
+
+--------------------------------------------------------------------------------
+drkns 2026-07-18 15:20:22+01:00 - build 6721
+
+1. Refactoring.
+
+--------------------------------------------------------------------------------
+drkns 2026-07-18 14:20:26+01:00 - build 6720
+
+1. Refactoring.
+
+--------------------------------------------------------------------------------
+drkns 2026-07-18 13:55:16+01:00 - build 6719
+
+1. Continue 6717.
+
+--------------------------------------------------------------------------------
+drkns 2026-07-17 21:07:45+01:00 - build 6718
+
+1. Continue 6717.
+
+2. Refactoring.
+
+--------------------------------------------------------------------------------
+drkns 2026-07-15 22:08:49+01:00 - build 6717
+
+1. Allow to select another codepage from bad codepage dialog when saving a file.
+
+--------------------------------------------------------------------------------
+drkns 2026-07-14 21:21:14+01:00 - build 6716
+
+1. Correction of 6715.
+
+--------------------------------------------------------------------------------
+drkns 2026-07-13 23:28:48+01:00 - build 6715
+
+1. Refactoring.
+
+--------------------------------------------------------------------------------
+MZK 2026-07-11 22:07:16-04:00 - build 6714
+
+1. Continuation of 6651. Clarified horizontal scrolling of empty menu items.
+
+--------------------------------------------------------------------------------
+drkns 2026-07-11 17:38:45+01:00 - build 6713
+
+1. Improve OS version detection in logs & reports.
+
+2. Refactoring.
+
+--------------------------------------------------------------------------------
+drkns 2026-07-10 23:10:46+01:00 - build 6712
+
+1. From Shmuel: incorrect return value of DM_SETCHECK(BSTATE_TOGGLE).
+
+--------------------------------------------------------------------------------
+drkns 2026-07-10 21:57:01+01:00 - build 6711
+
+1. Correction of 6223.
+
+--------------------------------------------------------------------------------
+MZK 2026-07-06 21:25:25-04:00 - build 6710
+
+1. Made `menu_item::Name` private and use cached `VisualLength` whenever possible.
+
+--------------------------------------------------------------------------------
+drkns 2026-07-06 17:41:31+01:00 - build 6709
+
+1. gh-1115: workaround for 'invalid handle' error.
+
+2. Refactoring.
+
+--------------------------------------------------------------------------------
+drkns 2026-06-29 23:32:48+01:00 - build 6708
+
+1. Correction of 6671.4 (M#0004110).
+
+--------------------------------------------------------------------------------
+drkns 2026-06-29 22:51:32+01:00 - build 6707
+
+1. Refactoring.
+
+--------------------------------------------------------------------------------
+drkns 2026-06-29 01:43:41+01:00 - build 6706
+
+1. Refactoring.
+
+--------------------------------------------------------------------------------
+drkns 2026-06-28 19:17:21+01:00 - build 6705
+
+1. Refactoring.
+
+--------------------------------------------------------------------------------
+yjh 2026-06-28 11:53:25+03:00 - build 6704
+
+1. SQLite v3.53.3
+
+--------------------------------------------------------------------------------
+drkns 2026-06-20 11:50:03+01:00 - build 6703
+
+1. fmt 12.2.0.
+
+2. tinyxml2 8224e42.
+
+3. catch2 3.15.1.
+
+4. Workaround for sqlite & old OSes.
+
+--------------------------------------------------------------------------------
+drkns 2026-06-16 22:09:53+01:00 - build 6702
+
+1. Use 'real' OEM and ANSI codepages in UTF-8 systems where appropriate.
+
+2. Normalize code pages from external sources.
+
+3. Refactoring.
+
+--------------------------------------------------------------------------------
+MZK 2026-06-14 09:12:38-04:00 - build 6701
+
+1. Instead of storing Annotation in menu item,
+   retrieving it from the menu owner on demand.
+
+2. Refactoring.
+
+--------------------------------------------------------------------------------
 drkns 2026-06-14 10:28:08+01:00 - build 6700
 
 1. Refactoring.

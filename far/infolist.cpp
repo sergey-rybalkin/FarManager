@@ -38,7 +38,6 @@ THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include "infolist.hpp"
 
 // Internal:
-#include "imports.hpp"
 #include "macroopcode.hpp"
 #include "flink.hpp"
 #include "farcolor.hpp"
@@ -69,6 +68,7 @@ THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 // Platform:
 #include "platform.fs.hpp"
+#include "platform.imports.hpp"
 
 // Common:
 #include "common.hpp"
@@ -196,8 +196,7 @@ void InfoList::DisplayObject()
 	SetScreen({ m_Where.left + 1, m_Where.top + 1, m_Where.right - 1, m_Where.bottom - 1 }, L' ', colors::PaletteColorToFarColor(COL_PANELTEXT));
 	SetColor(IsFocused()? COL_PANELSELECTEDTITLE : COL_PANELTITLE);
 
-	const auto& strTitle = GetTitleForDisplay();
-	if (!strTitle.empty())
+	if (const auto& strTitle = GetTitleForDisplay(); !strTitle.empty())
 	{
 		GotoXY(m_Where.left + (m_Where.width() - static_cast<int>(strTitle.size())) / 2, m_Where.top);
 		Text(strTitle);
@@ -220,7 +219,7 @@ void InfoList::DisplayObject()
 		PrintInfo(strComputerName);
 
 		os::netapi::ptr<SERVER_INFO_101> ServerInfo;
-		if (NetServerGetInfo(nullptr, 101, std::bit_cast<BYTE**>(&ptr_setter(ServerInfo))) == NERR_Success)
+		if (NetServerGetInfo(nullptr, 101, std::bit_cast<BYTE**>(&std::out_ptr(ServerInfo))) == NERR_Success)
 		{
 			if(ServerInfo->sv101_comment && *ServerInfo->sv101_comment)
 			{
@@ -246,7 +245,7 @@ void InfoList::DisplayObject()
 		PrintInfo(DisplayName);
 
 		os::netapi::ptr<USER_INFO_1> UserInfo;
-		if (UserNameRead && NetUserGetInfo(nullptr, UserLogonName.c_str(), 1, std::bit_cast<BYTE**>(&ptr_setter(UserInfo))) == NERR_Success)
+		if (UserNameRead && NetUserGetInfo(nullptr, UserLogonName.c_str(), 1, std::bit_cast<BYTE**>(&std::out_ptr(UserInfo))) == NERR_Success)
 		{
 			if(UserInfo->usri1_comment && *UserInfo->usri1_comment)
 			{
@@ -470,7 +469,7 @@ void InfoList::DisplayObject()
 			PrintMetric(lng::MInfoMemoryAddressable, ms.ullTotalVirtual, ms.ullAvailVirtual);
 			PrintMetric(lng::MInfoMemoryPhysical, ms.ullTotalPhys, ms.ullAvailPhys);
 
-			if (ULONGLONG TotalMemoryInKilobytes; imports.GetPhysicallyInstalledSystemMemory && imports.GetPhysicallyInstalledSystemMemory(&TotalMemoryInKilobytes))
+			if (ULONGLONG TotalMemoryInKilobytes; os::imports.GetPhysicallyInstalledSystemMemory && os::imports.GetPhysicallyInstalledSystemMemory(&TotalMemoryInKilobytes))
 			{
 				GotoXY(m_Where.left + 2, CurY++);
 				PrintMetricText(lng::MInfoMemoryPhysical, lng::MInfoMetricMemoryInstalled);
@@ -616,24 +615,24 @@ long long InfoList::VMProcess(int OpCode, void* vParam, long long iParam)
 
 void InfoList::SelectShowMode()
 {
-	menu_item ShowModeMenuItem[]
+	menu_item_data ShowModeMenuItem[]
 	{
 		{ msg(lng::MMenuInfoShowModeDisk), LIF_SELECTED },
-		{ msg(lng::MMenuInfoShowModeMemory), 0 },
-		{ msg(lng::MMenuInfoShowModeDirDiz), 0 },
-		{ msg(lng::MMenuInfoShowModePluginDiz), 0 },
-		{ msg(lng::MMenuInfoShowModePower), 0 },
+		{ msg(lng::MMenuInfoShowModeMemory), {} },
+		{ msg(lng::MMenuInfoShowModeDirDiz), {} },
+		{ msg(lng::MMenuInfoShowModePluginDiz), {} },
+		{ msg(lng::MMenuInfoShowModePower), {} },
 	};
 
 	for (const auto& [i, index]: enumerate(SectionState))
 	{
-		ShowModeMenuItem[index].SetCustomCheck(i.Show? L'+' : L'-');
+		ShowModeMenuItem[index].set_check(i.Show? L'+' : L'-');
 	}
 
 	if (!Global->Opt->InfoPanel.ShowPowerStatus)
 	{
-		ShowModeMenuItem[ILSS_POWERSTATUS].SetDisable(true);
-		ShowModeMenuItem[ILSS_POWERSTATUS].SetCustomCheck(L' ');
+		ShowModeMenuItem[ILSS_POWERSTATUS].set_disable(true);
+		ShowModeMenuItem[ILSS_POWERSTATUS].set_check(false);
 	}
 
 	int ShowCode=-1;

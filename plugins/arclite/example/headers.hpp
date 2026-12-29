@@ -2,14 +2,15 @@
 
 #include <compiler.hpp>
 
+#include <iterator>
+#include <list>
+#include <map>
+#include <memory>
+#include <string>
+#include <vector>
+
 #include <windows.h>
 #include <shobjidl.h>
-
-#include <string>
-#include <list>
-#include <vector>
-#include <map>
-#include <iterator>
 
 WARNING_PUSH()
 WARNING_DISABLE_MSC(5204) // 'type-name': class has virtual functions, but its trivial destructor is not virtual; instances of objects derived from this class may not be destructed correctly
@@ -23,6 +24,10 @@ WARNING_DISABLE_CLANG("-Weverything")
 WARNING_POP()
 
 #include <plugin.hpp>
+
+using string = std::wstring;
+using string_view = std::wstring_view;
+using size_t = std::size_t;
 
 inline namespace literals
 {

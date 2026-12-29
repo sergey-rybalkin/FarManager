@@ -40,7 +40,6 @@ THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 // Internal:
 #include "dialog.hpp"
 #include "strmix.hpp"
-#include "imports.hpp"
 #include "message.hpp"
 #include "lang.hpp"
 #include "uuids.far.dialogs.hpp"
@@ -59,6 +58,7 @@ THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include "keyboard.hpp"
 #include "pathmix.hpp"
 #include "colormix.hpp"
+#include "uuids.far.dialogs.hpp"
 
 // Platform:
 #include "platform.hpp"
@@ -395,7 +395,7 @@ SearchReplaceDlgResult GetSearchReplaceString(
 					if (!Picker) break;
 
 					// BUGBUG: #0003136: DM_INSERTTEXT or something like that
-					static_cast<DlgEdit*>(Dlg->GetAllItem()[dlg_edit_search_text].ObjPtr)->InsertString(Picker(Param1 == dlg_button_selection));
+					Dlg->GetAllItem()[dlg_edit_search_text].Edit->InsertString(Picker(Param1 == dlg_button_selection));
 					Dlg->SendMessage(DM_SETFOCUS, dlg_edit_search_text, nullptr);
 				}
 				return TRUE;
@@ -797,7 +797,7 @@ operation OperationFailed(const error_state_ex& ErrorState, string_view const Ob
 			FILE_USAGE_TYPE UsageType;
 			if (const auto Result = FileIsInUse->GetUsage(&UsageType); FAILED(Result))
 			{
-				LOGWARNING(L"GetUsage()"sv, os::format_error(Result));
+				LOGWARNING(L"GetUsage: {}"sv, os::format_error(Result));
 				UsageType = FUT_GENERIC;
 			}
 
@@ -937,7 +937,7 @@ operation OperationFailed(const error_state_ex& ErrorState, string_view const Ob
 				}
 				continue;
 			}
-			else if (MsgResult != message_result::cancelled)
+			else if (MsgResult > message_result::first_button)
 			{
 				MsgResult = static_cast<message_result>(static_cast<size_t>(MsgResult) - 1);
 			}
@@ -1170,6 +1170,7 @@ void regex_playground()
 		rp_list_matches,
 		rp_text_status,
 		rp_edit_status,
+		rp_button_goto,
 		rp_separator,
 		rp_button_ok,
 
@@ -1179,18 +1180,19 @@ void regex_playground()
 	auto RegexDlgItems = MakeDialogItems<rp_count>(
 	{
 		{ DI_DOUBLEBOX, {{3,  1}, {72,15}}, DIF_NONE, L"Regular expressions"sv, },
-		{ DI_TEXT,      {{5,  2}, {0,  2}}, DIF_NONE, L"Regex:"sv },
+		{ DI_TEXT,      {{5,  2}, {0,  2}}, DIF_NONE, L"Reg&ex:"sv },
 		{ DI_EDIT,      {{5,  3}, {45, 3}}, DIF_HISTORY, },
 		{ DI_TEXT,      {{5,  4}, {45, 4}}, DIF_NONE, L""sv },
-		{ DI_TEXT,      {{5,  5}, {0,  5}}, DIF_NONE, L"Test string:"sv },
+		{ DI_TEXT,      {{5,  5}, {0,  5}}, DIF_NONE, L"&Test string:"sv },
 		{ DI_EDIT,      {{5,  6}, {45, 6}}, DIF_HISTORY, },
-		{ DI_TEXT,      {{5,  7}, {0,  7}}, DIF_NONE, L"Substitution:"sv },
+		{ DI_TEXT,      {{5,  7}, {0,  7}}, DIF_NONE, L"&Substitution:"sv },
 		{ DI_EDIT,      {{5,  8}, {45, 8}}, DIF_HISTORY, },
-		{ DI_TEXT,      {{5,  9}, {0,  9}}, DIF_NONE, L"Result:"sv },
+		{ DI_TEXT,      {{5,  9}, {0,  9}}, DIF_NONE, L"&Result:"sv },
 		{ DI_EDIT,      {{5, 10}, {45,10}}, DIF_READONLY, },
-		{ DI_LISTBOX,   {{47, 2}, {70,11}}, DIF_LISTNOCLOSE, L"Matches"sv },
+		{ DI_LISTBOX,   {{47, 2}, {70,11}}, DIF_LISTNOCLOSE | DIF_LISTAUTOHIGHLIGHT, L"Matches"sv },
 		{ DI_TEXT,      {{5, 11}, {0, 11}}, DIF_NONE, L"Status:"sv },
-		{ DI_EDIT,      {{5, 12}, {70,12}}, DIF_READONLY, },
+		{ DI_EDIT,      {{5, 12}, {60,12}}, DIF_READONLY, },
+		{ DI_BUTTON,    {{62,12}, {69,12}}, DIF_DISABLE, L"&Go to"sv },
 		{ DI_TEXT,      {{-1,13}, {0, 13}}, DIF_SEPARATOR, },
 		{ DI_BUTTON,    {{0, 14}, {0, 14}}, DIF_CENTERGROUP | DIF_DEFAULTBUTTON, msg(lng::MOk), },
 	});
@@ -1225,12 +1227,15 @@ void regex_playground()
 		}
 	};
 
+	std::optional<size_t> ErrorPosition;
+
 	const auto RegexDlg = Dialog::create(RegexDlgItems, [&](Dialog* const Dlg, intptr_t const Msg, intptr_t const Param1, void* const Param2)
 	{
 		const auto update_status = [&](status const NewStatus, string const& Message)
 		{
 			Status = NewStatus;
-			Dlg->SendMessage(DM_SETTEXTPTR, rp_edit_status, UNSAFE_CSTR(Message));
+			set_dialog_item_text(Dlg, rp_edit_status, Message);
+			Dlg->SendMessage(DM_ENABLE, rp_button_goto, ErrorPosition? ToPtr(true) : nullptr);
 		};
 
 		const auto update_substitution = [&]
@@ -1240,23 +1245,24 @@ void regex_playground()
 
 			string Result;
 
-			if (const auto ReplaceStr = std::bit_cast<const wchar_t*>(Dlg->SendMessage(DM_GETCONSTTEXTPTR, rp_edit_substitution, {})); *ReplaceStr)
+			if (const auto ReplaceStr = get_dialog_item_text(Dlg, rp_edit_substitution); !ReplaceStr.empty())
 			{
 				try
 				{
-					Result = std::bit_cast<const wchar_t*>(Dlg->SendMessage(DM_GETCONSTTEXTPTR, rp_edit_test, {}));
+					Result = get_dialog_item_text(Dlg, rp_edit_test);
 					const auto BakedReplaceStr = ReplaceBrackets(ReplaceStr, Result, Match.Matches, Regex.GetNamedGroups());
 					Result.replace(Result.begin() + Match.Matches[0].start, Result.begin() + Match.Matches[0].end, BakedReplaceStr);
 					update_status(status::normal, L"Replaced"s);
 				}
 				catch (far_exception const& e)
 				{
+					set_dialog_item_text(Dlg, rp_edit_result, {});
 					update_status(status::error, e.message());
 					return;
 				}
 			}
 
-			Dlg->SendMessage(DM_SETTEXTPTR, rp_edit_result, UNSAFE_CSTR(Result));
+			set_dialog_item_text(Dlg, rp_edit_result, Result);
 		};
 
 		const auto update_matches = [&]
@@ -1273,14 +1279,14 @@ void regex_playground()
 			update_matches();
 		};
 
-		const auto update_cursor = [&](std::optional<size_t> const& Position = {})
+		const auto update_cursor = [&]
 		{
-			Dlg->SendMessage(DM_SETTEXTPTR, rp_text_cursor, Position? UNSAFE_CSTR(string(*Position, L' ') + L'↑') : nullptr);
+			set_dialog_item_text(Dlg, rp_text_cursor, ErrorPosition? string(*ErrorPosition, L' ') + L'↑' : L""s);
 		};
 
 		const auto update_test = [&]
 		{
-			string_view const TestStr = std::bit_cast<const wchar_t*>(Dlg->SendMessage(DM_GETCONSTTEXTPTR, rp_edit_test, {}));
+			const auto TestStr = get_dialog_item_text(Dlg, rp_edit_test);
 
 			bool IsMatch;
 
@@ -1291,7 +1297,8 @@ void regex_playground()
 			catch (regex_exception const& e)
 			{
 				clear_matches();
-				update_cursor(e.position());
+				ErrorPosition = e.position();
+				update_cursor();
 				update_status(status::error, e.message());
 				return false;
 			}
@@ -1340,17 +1347,19 @@ void regex_playground()
 		{
 			try
 			{
-				const string_view RegexStr = std::bit_cast<const wchar_t*>(Dlg->SendMessage(DM_GETCONSTTEXTPTR, rp_edit_regex, {}));
+				const auto RegexStr = get_dialog_item_text(Dlg, rp_edit_regex);
 				Regex.Compile(RegexStr, RegexStr.starts_with(L'/')? OP_PERLSTYLE : 0);
 			}
 			catch (regex_exception const& e)
 			{
 				clear_matches();
-				update_cursor(e.position());
+				ErrorPosition = e.position();
+				update_cursor();
 				update_status(status::error, e.message());
 				return false;
 			}
 
+			ErrorPosition = {};
 			update_cursor();
 			update_status(status::normal, msg(lng::MOk));
 			return update_test();
@@ -1412,6 +1421,17 @@ void regex_playground()
 				update_selection(std::bit_cast<size_t>(Param2));
 
 			break;
+
+		case DN_BTNCLICK:
+			if (Param1 == rp_button_goto)
+			{
+				assert(ErrorPosition);
+				EditorSetPosition NewPosition{ sizeof(NewPosition), -1, static_cast<intptr_t>(*ErrorPosition), -1, -1, -1, -1 };
+				Dlg->SendMessage(DM_SETFOCUS, rp_edit_regex, {});
+				Dlg->SendMessage(DM_SETEDITPOSITION, rp_edit_regex, &NewPosition);
+				return intptr_t{ true };
+			}
+			break;
 		}
 
 		return Dlg->DefProc(Msg, Param1, Param2);
@@ -1423,6 +1443,7 @@ void regex_playground()
 
 	RegexDlg->SetPosition({ -1, -1, DlgWidth, DlgHeight });
 	RegexDlg->SetHelp(L"RegExp"sv);
+	RegexDlg->SetId(RegexPlaygroundId);
 	RegexDlg->Process();
 }
 
@@ -1498,15 +1519,15 @@ single_progress::single_progress(string_view const Title, string_view const Msg,
 
 void single_progress::update(string_view const Msg) const
 {
-	m_Dialog->SendMessage(DM_SETTEXTPTR, single_progress_detail::items::pr_message, UNSAFE_CSTR(null_terminated(Msg)));
+	set_dialog_item_text(m_Dialog.get(), single_progress_detail::items::pr_message, Msg);
 }
 
 void single_progress::update(size_t const Percent) const
 {
-	m_Dialog->SendMessage(DM_SETTEXTPTR, single_progress_detail::items::pr_progress, UNSAFE_CSTR(make_progressbar(single_progress_detail::DlgW - 10, Percent, true, true)));
+	set_dialog_item_text(m_Dialog.get(), single_progress_detail::items::pr_progress, make_progressbar(single_progress_detail::DlgW - 10, Percent, true, true));
 
-	const auto Title = std::bit_cast<const wchar_t*>(m_Dialog->SendMessage(DM_GETCONSTTEXTPTR, single_progress_detail::items::pr_doublebox, {}));
-	m_Dialog->SendMessage(DM_SETTEXTPTR, single_progress_detail::items::pr_console_title, UNSAFE_CSTR(concat(L'{', str(Percent), L"%} "sv, Title)));
+	const auto Title = get_dialog_item_text(m_Dialog.get(), single_progress_detail::items::pr_doublebox);
+	set_dialog_item_text(m_Dialog.get(), single_progress_detail::items::pr_console_title, concat(L'{', str(Percent), L"%} "sv, Title));
 }
 
 struct dirinfo_progress_detail
@@ -1551,29 +1572,29 @@ dirinfo_progress::dirinfo_progress(string_view const Title)
 
 void dirinfo_progress::set_name(string_view const Msg) const
 {
-	m_Dialog->SendMessage(DM_SETTEXTPTR, dirinfo_progress_detail::items::pr_message, UNSAFE_CSTR(null_terminated(Msg)));
+	set_dialog_item_text(m_Dialog.get(), dirinfo_progress_detail::items::pr_message, Msg);
 }
 
 void dirinfo_progress::set_count(unsigned long long const Count) const
 {
 	const auto Str = copy_progress::FormatCounter(lng::MCopyFilesTotalInfo, lng::MCopyBytesTotalInfo, Count, 0, false, copy_progress::CanvasWidth() - 5);
-	m_Dialog->SendMessage(DM_SETTEXTPTR, dirinfo_progress_detail::items::pr_files, UNSAFE_CSTR(Str));
+	set_dialog_item_text(m_Dialog.get(), dirinfo_progress_detail::items::pr_files, Str);
 }
 
 void dirinfo_progress::set_size(unsigned long long const Size) const
 {
 	const auto Str = copy_progress::FormatCounter(lng::MCopyBytesTotalInfo, lng::MCopyFilesTotalInfo, Size, 0, false, copy_progress::CanvasWidth() - 5);
-	m_Dialog->SendMessage(DM_SETTEXTPTR, dirinfo_progress_detail::items::pr_bytes, UNSAFE_CSTR(Str));
+	set_dialog_item_text(m_Dialog.get(), dirinfo_progress_detail::items::pr_bytes, Str);
 }
 
 void error_lookup(error_state_ex const& ErrorState)
 {
 	const std::pair<wchar_t const*, string> Strings[]
 	{
-		{ L"errno:", ErrorState.ErrnoStr() },
-		{ L"LastError:", ErrorState.Win32ErrorStr() },
-		{ L"NTSTATUS:", ErrorState.NtErrorStr() },
-		{ L"Location:", ErrorState.Location.function_name()? source_location_to_string(ErrorState.Location) : L""s },
+		{ L"err&no:",     ErrorState.ErrnoStr() },
+		{ L"Last&Error:", ErrorState.Win32ErrorStr() },
+		{ L"NT&STATUS:",  ErrorState.NtErrorStr() },
+		{ L"&Location:",  ErrorState.Location.function_name()? source_location_to_string(ErrorState.Location) : L""s },
 	};
 
 	const auto MaxStr = std::ranges::fold_left(Strings, 0uz, [](size_t const Value, auto const& i) { return std::max(Value, i.second.size()); });
@@ -1589,5 +1610,6 @@ void error_lookup(error_state_ex const& ErrorState)
 	}
 
 	Builder.AddOK();
+	Builder.SetId(ErrorLookupId);
 	Builder.ShowDialog();
 }

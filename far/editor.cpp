@@ -179,6 +179,7 @@ void Editor::FreeAllocatedData()
 	UndoSkipLevel=0;
 	ClearSessionBookmarks();
 	m_it_AnyBlockStart = m_it_LastGetLine = m_it_CurLine = m_it_TopScreen = EndIterator();
+	ResetLastSearch();
 }
 
 void Editor::SwapState(Editor& swap_state)
@@ -817,7 +818,7 @@ static bool is_clear_selection_key(unsigned const Key, bool Persistent)
 		KEY_ENTER,     KEY_NUMENTER,
 	};
 
-	return Edit::is_clear_selection_key(Key) || contains(Keys, Key) || (Persistent && contains(KeysP, Key));
+	return Edit::is_clear_selection_key(Key) || std::ranges::contains(Keys, Key) || (Persistent && std::ranges::contains(KeysP, Key));
 }
 
 bool Editor::ProcessKeyInternal(unsigned const KeyCode, bool& Refresh, Manager::Key const* const RealKey)
@@ -3420,13 +3421,13 @@ int Editor::CalculateSearchNextPositionInTheLine(const bool Backward, const bool
 		// Also fixed search forward in cursor-at-the-end mode, see https://github.com/FarGroup/FarManager/issues/660.
 		// Now search continues from the next character.
 		// Note: Regex search backwards steps back one character.
-		return m_FoundPos + (Backward ? 0 : 1);
+		return Backward ? m_FoundPos - 1 : m_FoundPos + std::max(m_FoundSize, 1);
 	}
 	else
 	{
 		// To find the next nearest match, include the entire last found match (minus one character)
 		// into the search range. Drop one character to ensure search progress.
-		return m_FoundPos + (Backward ? m_FoundSize - 1 : 1);
+		return m_FoundPos + (Backward ? m_FoundSize - 1 : std::max(m_FoundSize, 1));
 	}
 }
 
@@ -3527,7 +3528,6 @@ namespace
 		void add_item(FindCoord FoundCoords, string_view ItemText)
 		{
 			menu_item_ex Item{ string{ ItemText } };
-			Item.Annotation.emplace(FoundCoords.Pos, segment::length_tag{ FoundCoords.SearchLen });
 			Item.ComplexUserData = FoundCoords;
 			m_Menu->AddItem(Item);
 
@@ -3606,6 +3606,16 @@ namespace
 					return false;
 				}
 			);
+			m_Menu->ListBox().RegisterItemAnnotationProvider(
+				[](const menu_item_ex& Item)
+				{
+					if (const auto* Coord{ std::any_cast<FindCoord>(&Item.ComplexUserData) })
+					{
+						return segment{ Coord->Pos, segment::length_tag{ Coord->SearchLen } };
+					}
+					return segment{};
+				}
+			);
 		}
 
 		void toggle_zoom()
@@ -3625,7 +3635,6 @@ namespace
 
 	private:
 		const short m_LineNumColumnMaxWidth{};
-		static constexpr short m_FoundPosColumnMaxWidth{ 10 }; // Enough?
 		int m_MaxLineNum{};
 		int m_MaxFoundPos{};
 		int m_LastSeenLine{ -1 };
@@ -3839,13 +3848,13 @@ void Editor::DoSearchReplace(const SearchReplaceDisposition Disposition)
 
 							DeleteColor(CurPtr, [&](const ColorItem& Item) { return newcol.StartPos == Item.StartPos && newcol.GetOwner() == Item.GetOwner();});
 
-							if (MsgCode == message_result::second_button)
+							if (MsgCode == message_result::first_button)
+								;
+							else if (MsgCode == message_result::second_button)
 								IsReplaceAll = true;
-
-							if (MsgCode == message_result::third_button)
+							else if (MsgCode == message_result::third_button)
 								Skip = true;
-
-							if (MsgCode == message_result::cancelled || MsgCode == message_result::fourth_button)
+							else
 							{
 								CurPtr->SetCurPos(m_FoundPos + (EdOpt.SearchCursorAtEnd? SearchLength : 0));
 								UserBreak = true;
@@ -3967,12 +3976,19 @@ void Editor::DoSearchReplace(const SearchReplaceDisposition Disposition)
 					CurPos = m_it_CurLine->GetCurPos();
 					if (!Backward)
 					{
-						if ((Skip || !SearchLength) && m_it_CurLine == CurLineCopy)
+						if (Skip && m_it_CurLine == CurLineCopy)
+							CurPos += std::max(SearchLength, 1);
+						else if (!SearchLength && m_it_CurLine == CurLineCopy)
 							CurPos++;
 					}
 					else
 					{
-						if (!Skip || !SearchLength)
+						if (Skip)
+						{
+							if (m_SearchDlgParams.Regex.value())
+								CurPos = m_FoundPos - 1;
+						}
+						else if (!SearchLength)
 							(m_it_CurLine = CurPtr = m_FoundLine)->SetCurPos(CurPos = m_FoundPos);
 					}
 				}
@@ -4110,6 +4126,7 @@ void Editor::DoSearchReplace(const SearchReplaceDisposition Disposition)
 	}
 
 	if (!MatchFound && !UserBreak)
+	{
 		Message(MSG_WARNING,
 			msg(lng::MSearchReplaceSearchTitle),
 			{
@@ -4117,6 +4134,7 @@ void Editor::DoSearchReplace(const SearchReplaceDisposition Disposition)
 				QuotedStr
 			},
 			{ lng::MOk });
+	}
 }
 
 void Editor::SelectFoundPattern(FindCoord coord)
@@ -4218,11 +4236,11 @@ void Editor::PasteFromClipboard()
 	if (Clip->Open())
 	{
 		string data;
-		if (Clip->GetVText(data))
+		if (Clip->GetVText(data) && !data.empty())
 		{
 			VPaste(data);
 		}
-		else if (Clip->GetText(data))
+		else if (Clip->GetText(data) && !data.empty())
 		{
 			Paste(data);
 		}
@@ -4980,6 +4998,7 @@ void Editor::Undo(int redo)
 	if (level)
 		uend=ustart;
 
+	ResetLastSearch();
 	UnmarkBlock();
 	auto ud=ustart;
 	bool RefreshMe = false;
@@ -5662,6 +5681,10 @@ int Editor::EditorControl(int Command, intptr_t Param1, void *Param2)
 			m_Flags.Set(FEDITOR_CURPOSCHANGEDBYPLUGIN);
 			const auto DestLine = SetString->StringNumber != -1? SetString->StringNumber : m_it_CurLine.Number();
 
+
+			if (CurPtr == m_FoundLine)
+				ResetLastSearch();
+
 			AddUndoData(undo_type::edit, CurPtr->GetString(), CurPtr->GetEOL(), DestLine, CurPtr->GetCurPos());
 			const auto CurPos = CurPtr->GetCurPos();
 			CurPtr->SetString({ SetString->StringText, static_cast<size_t>(SetString->StringLength) }, true);
@@ -5767,7 +5790,6 @@ int Editor::EditorControl(int Command, intptr_t Param1, void *Param2)
 			if (const auto HostFileEditor = GetHostFileEditor())
 				Info->CurState |= HostFileEditor->WasFileSaved()? ECSTATE_MODIFIED : 0;
 			Info->CurState |= m_Flags.Check(FEDITOR_MODIFIED)? 0 : ECSTATE_SAVED;
-			Info->CodePage = GetCodePage();
 
 			if (CheckStructSize(Info, &EditorInfo::ClientArea))
 			{
@@ -6056,7 +6078,7 @@ int Editor::EditorControl(int Command, intptr_t Param1, void *Param2)
 
 			case ESPT_CODEPAGE:
 			{
-				const uintptr_t cp = espar->iParam;
+				const uintptr_t cp = encoding::codepage::normalise(espar->iParam);
 				// BUGBUG
 				if (const auto HostFileEditor = GetHostFileEditor())
 				{
@@ -7318,3 +7340,10 @@ TEST_CASE("radix10_formatted_width")
 }
 
 #endif
+
+void Editor::ResetLastSearch()
+{
+	m_FoundLine = EndIterator();
+	m_FoundPos = -1;
+	m_FoundSize = 0;
+}

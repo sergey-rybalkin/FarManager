@@ -39,7 +39,6 @@ THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 // Internal:
 #include "elevation.hpp"
 #include "exception_handler.hpp"
-#include "imports.hpp"
 #include "pathmix.hpp"
 #include "log.hpp"
 #include "notification.hpp"
@@ -49,6 +48,7 @@ THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include "platform.concurrency.hpp"
 #include "platform.debug.hpp"
 #include "platform.fs.hpp"
+#include "platform.imports.hpp"
 
 // Common:
 #include "common/scope_exit.hpp"
@@ -208,10 +208,9 @@ static os::handle open(const string_view Directory)
 	return DirectoryHandle;
 }
 
-FileSystemWatcher::FileSystemWatcher(const string_view EventId, const string_view Directory, const bool WatchSubtree):
+FileSystemWatcher::FileSystemWatcher(const string_view EventId, const string_view Directory):
 	m_EventId(EventId),
-	m_Directory(nt_path(Directory)),
-	m_WatchSubtree(WatchSubtree)
+	m_Directory(nt_path(Directory))
 {
 	m_Overlapped.hEvent = m_Event.native_handle();
 	background_watcher::instance().add(this);
@@ -234,7 +233,7 @@ FileSystemWatcher::~FileSystemWatcher()
 		LOGDEBUG(L"Stop monitoring {}"sv, m_Directory);
 
 		// CancelIoEx isn't really necessary as we issue CancelIo from the background thread too, but why not.
-		if (const auto Handle = m_DirectoryHandle.native_handle(); imports.CancelIoEx? imports.CancelIoEx(Handle, &m_Overlapped) : CancelIo(Handle))
+		if (const auto Handle = m_DirectoryHandle.native_handle(); os::imports.CancelIoEx? os::imports.CancelIoEx(Handle, &m_Overlapped) : CancelIo(Handle))
 			(void)get_result();
 
 		m_DirectoryHandle = {};
@@ -278,13 +277,13 @@ bool FileSystemWatcher::open_directory()
 
 void FileSystemWatcher::read_async()
 {
-	LOGDEBUG(L"Start monitoring {} {}"sv, m_Directory, m_WatchSubtree? L"tree"sv : L"directory"sv);
+	LOGDEBUG(L"Start monitoring {} directory"sv, m_Directory);
 
 	if (!ReadDirectoryChangesW(
 		m_DirectoryHandle.native_handle(),
 		&Buffer,
 		sizeof(Buffer),
-		m_WatchSubtree,
+		FALSE,
 		FILE_NOTIFY_CHANGE_FILE_NAME |
 		FILE_NOTIFY_CHANGE_DIR_NAME |
 		FILE_NOTIFY_CHANGE_ATTRIBUTES |

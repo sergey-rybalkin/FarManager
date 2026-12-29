@@ -98,7 +98,6 @@ THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include "common/scope_exit.hpp"
 #include "common/uuid.hpp"
 #include "common/view/enumerate.hpp"
-#include "common/view/zip.hpp"
 
 // External:
 #include "format.hpp"
@@ -116,15 +115,6 @@ static const auto WordDivForXlat0 = L" \t!#$%^&*()+|=\\/@?"sv;
 static const int DefaultTabSize = 8;
 
 static const auto
-
-#if defined(TREEFILE_PROJECT)
-	LocalDiskTemplate = L"LD.%D.%SN.tree"sv,
-	tNetDiskTemplate = L"ND.%D.%SN.tree"sv,
-	NetPathTemplate = L"NP.%SR.%SH.tree"sv,
-	RemovableDiskTemplate = L"RD.%SN.tree"sv,
-	CDDiskTemplate = L"CD.%L.%SN.tree"sv,
-#endif
-
 	NKeyScreen = L"Screen"sv,
 	NKeyCmdline = L"Cmdline"sv,
 	NKeyInterface = L"Interface"sv,
@@ -269,48 +259,11 @@ void Options::TreeSettings()
 {
 	DialogBuilder Builder(lng::MConfigTreeTitle, L"TreeSettings"sv);
 
+	Builder.AddCheckbox(lng::MConfigTreeEnable, Tree.Enable);
 	Builder.AddCheckbox(lng::MConfigTreeAutoChange, Tree.AutoChangeFolder);
 
 	auto& TemplateEdit = Builder.AddIntEditField(Tree.MinTreeCount, 3);
 	Builder.AddTextBefore(TemplateEdit, lng::MConfigTreeLabelMinFolder);
-
-#if defined(TREEFILE_PROJECT)
-	Builder.AddSeparator(lng::MConfigTreeLabel1);
-
-	auto Checkbox = Builder.AddCheckbox(lng::MConfigTreeLabelLocalDisk, Tree.LocalDisk);
-	TemplateEdit = Builder.AddEditField(Tree.strLocalDisk, 44);
-	TemplateEdit->Indent(4);
-	Builder.LinkFlags(Checkbox, TemplateEdit, DIF_DISABLE);
-
-	Checkbox = Builder.AddCheckbox(lng::MConfigTreeLabelNetDisk, Tree.NetDisk);
-	TemplateEdit = Builder.AddEditField(Tree.strNetDisk, 44);
-	TemplateEdit->Indent(4);
-	Builder.LinkFlags(Checkbox, TemplateEdit, DIF_DISABLE);
-
-	Checkbox = Builder.AddCheckbox(lng::MConfigTreeLabelNetPath, Tree.NetPath);
-	TemplateEdit = Builder.AddEditField(Tree.strNetPath, 44);
-	TemplateEdit->Indent(4);
-	Builder.LinkFlags(Checkbox, TemplateEdit, DIF_DISABLE);
-
-	Checkbox = Builder.AddCheckbox(lng::MConfigTreeLabelRemovableDisk, Tree.RemovableDisk);
-	TemplateEdit = Builder.AddEditField(Tree.strRemovableDisk, 44);
-	TemplateEdit->Indent(4);
-	Builder.LinkFlags(Checkbox, TemplateEdit, DIF_DISABLE);
-
-	Checkbox = Builder.AddCheckbox(lng::MConfigTreeLabelCDDisk, Tree.CDDisk);
-	TemplateEdit = Builder.AddEditField(Tree.strCDDisk, 44);
-	TemplateEdit->Indent(4);
-	Builder.LinkFlags(Checkbox, TemplateEdit, DIF_DISABLE);
-
-	Builder.AddText(lng::MConfigTreeLabelSaveLocalPath);
-	Builder.AddEditField(Tree.strSaveLocalPath, 48);
-
-	Builder.AddText(lng::MConfigTreeLabelSaveNetPath);
-	Builder.AddEditField(Tree.strSaveNetPath, 48);
-
-	Builder.AddText(lng::MConfigTreeLabelExceptPath);
-	Builder.AddEditField(Tree.strExceptPath, 48);
-#endif
 
 	Builder.AddOKCancel();
 
@@ -795,32 +748,7 @@ void Options::ViewerConfig(ViewerOptions &ViOptRef, bool Local)
 	intptr_t save_pos = 0, save_cp = 0;
 	bool prev_save_cp_value = ViOpt.SaveCodepage, inside = false;
 
-	DialogBuilder Builder(lng::MViewConfigTitle, L"ViewerSettings"sv, [&](Dialog* Dlg, intptr_t Msg, intptr_t Param1, void* Param2)
-	{
-		if (Msg == DN_INITDIALOG && save_pos)
-		{
-			Dlg->SendMessage(DM_ENABLE, save_cp, ToPtr(!ViOpt.SavePos));
-			if (ViOpt.SavePos)
-			{
-				ViOpt.SaveCodepage = true;
-			}
-		}
-		else if (Msg == DN_BTNCLICK && save_pos)
-		{
-			if (Param1 == save_pos)
-			{
-				inside = true;
-				Dlg->SendMessage(DM_SETCHECK, save_cp, ToPtr(Param2? true : prev_save_cp_value));
-				Dlg->SendMessage(DM_ENABLE, save_cp, ToPtr(!Param2));
-				inside = false;
-			}
-			else if (Param1 == save_cp && !inside)
-			{
-				prev_save_cp_value = (Param2 != nullptr);
-			}
-		}
-		return Dlg->DefProc(Msg, Param1, Param2);
-	});
+	DialogBuilder Builder(lng::MViewConfigTitle, L"ViewerSettings"sv);
 
 	std::vector<DialogBuilderListItem> Items; //Must live until Dialog end
 
@@ -865,6 +793,40 @@ void Options::ViewerConfig(ViewerOptions &ViOptRef, bool Local)
 	}
 
 	Builder.AddOKCancel();
+
+	Builder.SetHandler([&](Dialog* const Dlg, intptr_t const Msg, intptr_t const Param1, void* const Param2)
+	{
+		switch (Msg)
+		{
+		case DN_INITDIALOG:
+			if (save_pos)
+			{
+				Dlg->SendMessage(DM_ENABLE, save_cp, ToPtr(!ViOpt.SavePos));
+				if (ViOpt.SavePos)
+					ViOpt.SaveCodepage = true;
+			}
+			break;
+
+		case DN_BTNCLICK:
+			if (save_pos)
+			{
+				if (Param1 == save_pos)
+				{
+					inside = true;
+					Dlg->SendMessage(DM_SETCHECK, save_cp, ToPtr(Param2? true : prev_save_cp_value));
+					Dlg->SendMessage(DM_ENABLE, save_cp, ToPtr(!Param2));
+					inside = false;
+				}
+				else if (Param1 == save_cp && !inside)
+				{
+					prev_save_cp_value = (Param2 != nullptr);
+				}
+			}
+			break;
+		}
+
+		return Dlg->DefProc(Msg, Param1, Param2);
+	});
 
 	Builder.ShowDialog();
 }
@@ -1120,7 +1082,7 @@ static void ResetViewModes(std::span<PanelViewSettings> const Modes, int const I
 
 	if (Index < 0)
 	{
-		for (const auto& [Src, Dst]: zip(InitialModes, Modes))
+		for (const auto& [Src, Dst]: std::views::zip(InitialModes, Modes))
 			InitMode(Src, Dst);
 	}
 	else
@@ -1158,7 +1120,7 @@ void Options::SetFilePanelModes()
 
 		const auto MenuCount = ViewSettings.size();
 		// +1 for separator
-		std::vector<menu_item> ModeListMenu(MenuCount > predefined_panel_modes_count? MenuCount + 1: MenuCount);
+		std::vector<menu_item_data> ModeListMenu(MenuCount > predefined_panel_modes_count? MenuCount + 1: MenuCount);
 
 		for (const auto i: std::views::iota(0uz, ViewSettings.size()))
 		{
@@ -1181,7 +1143,7 @@ void Options::SetFilePanelModes()
 		bool AddNewMode = false;
 		bool DeleteMode = false;
 
-		ModeListMenu[CurMode].SetSelect(true);
+		ModeListMenu[CurMode].set_select(true);
 		{
 			const auto ModeList = VMenu2::create(msg(lng::MEditPanelModes), ModeListMenu, ScrY - 4);
 			ModeList->SetPosition({ -1, -1, 0, 0 });
@@ -1447,16 +1409,19 @@ struct FARConfigItem
 	{
 		std::any Context;
 
-		DialogBuilder Builder(concat(KeyName, L'.', ValName, L" ("sv, Value->GetType(), L")"sv), {}, [&](Dialog* const Dlg, intptr_t const Msg, intptr_t const Param1, void* const Param2) -> intptr_t
-		{
-			return Value->EditProc(Dlg, Msg, Param1, Param2, Context);
-		});
+		DialogBuilder Builder(concat(KeyName, L'.', ValName, L" ("sv, Value->GetType(), L")"sv));
 
 		int Result = 0;
 		if (!Value->Edit(Builder, Context))
 		{
 			Builder.AddSeparator();
 			Builder.AddButtons({{ lng::MOk, lng::MReset, lng::MCancel }});
+
+			Builder.SetHandler([&](Dialog* const Dlg, intptr_t const Msg, intptr_t const Param1, void* const Param2)
+			{
+				return Value->EditProc(Dlg, Msg, Param1, Param2, Context);
+			});
+
 			Result = Builder.ShowDialogEx();
 		}
 		if(Result == 0 || Result == 1)
@@ -1680,21 +1645,16 @@ intptr_t IntOption::EditProc(Dialog* const Dlg, intptr_t const Msg, intptr_t con
 
 			SCOPED_ACTION(Dialog::suppress_redraw)(Dlg);
 
-			const auto set = [&](intptr_t const Id, string const& Value)
-			{
-				Dlg->SendMessage(DM_SETTEXTPTR, Id, UNSAFE_CSTR(Value));
-			};
-
 			const auto update = [&](unsigned long long Value)
 			{
 				if (Param1 != Ctx.SignedItem)
-					set(Ctx.SignedItem, str(as_signed(Value)));
+					set_dialog_item_text(Dlg, Ctx.SignedItem, str(as_signed(Value)));
 				if (Param1 != Ctx.UnsignedItem)
-					set(Ctx.UnsignedItem, str(as_unsigned(Value)));
+					set_dialog_item_text(Dlg, Ctx.UnsignedItem, str(as_unsigned(Value)));
 				if (Param1 != Ctx.HexItem)
-					set(Ctx.HexItem, far::format(L"0x{:016X}"sv, as_unsigned(Value)));
+					set_dialog_item_text(Dlg, Ctx.HexItem, far::format(L"0x{:016X}"sv, as_unsigned(Value)));
 				if (Param1 != Ctx.BinaryItem)
-					set(Ctx.BinaryItem, far::format(L"{0:064b}"sv, as_unsigned(Value)));
+					set_dialog_item_text(Dlg, Ctx.BinaryItem, far::format(L"{0:064b}"sv, as_unsigned(Value)));
 			};
 
 			if (Param1 == Ctx.SignedItem)
@@ -1912,7 +1872,7 @@ Options::Options():
 		for (const auto& i: enum_tokens(Value, L",;"sv))
 		{
 			if (unsigned Codepage; from_string(i, Codepage, {}, 10))
-				NoAutoDetectCP.emplace(Codepage);
+				NoAutoDetectCP.emplace(encoding::codepage::normalise(Codepage));
 			else
 				LOGWARNING(L"Unsupported value in CodePages.NoAutoDetectCP: [{}]"sv, i);
 		}
@@ -1984,7 +1944,7 @@ void Options::InitConfigsData()
 		{FSSF_PRIVATE,           NKeyEditor,                 L"AutoIndent"sv,                    EdOpt.AutoIndent, false},
 		{FSSF_PRIVATE,           NKeyEditor,                 L"BSLikeDel"sv,                     EdOpt.BSLikeDel, true},
 		{FSSF_PRIVATE,           NKeyEditor,                 L"CharCodeBase"sv,                  EdOpt.CharCodeBase, 1},
-		{FSSF_PRIVATE,           NKeyEditor,                 L"DefaultCodePage"sv,               EdOpt.DefaultCodePage, encoding::codepage::ansi()},
+		{FSSF_PRIVATE,           NKeyEditor,                 L"DefaultCodePage"sv,               EdOpt.DefaultCodePage, CP_DEFAULT},
 		{FSSF_PRIVATE,           NKeyEditor,                 L"F8CPs"sv,                         EdOpt.strF8CPs, L""sv},
 		{FSSF_PRIVATE,           NKeyEditor,                 L"DelRemovesBlocks"sv,              EdOpt.DelRemovesBlocks, true},
 		{FSSF_PRIVATE,           NKeyEditor,                 L"EditOpenedForWrite"sv,            EdOpt.EditOpenedForWrite, true},
@@ -2114,25 +2074,10 @@ void Options::InitConfigsData()
 		{FSSF_PRIVATE,           NKeyPanelRight,             L"Type"sv,                          RightPanel.m_Type, 0},
 		{FSSF_PRIVATE,           NKeyPanelRight,             L"ViewMode"sv,                      RightPanel.ViewMode, 2},
 		{FSSF_PRIVATE,           NKeyPanelRight,             L"Visible"sv,                       RightPanel.Visible, true},
-		{FSSF_PRIVATE,           NKeyPanelTree,              L"TurnOffCompletely"sv,             Tree.TurnOffCompletely, true},
 		{FSSF_PRIVATE,           NKeyPanelTree,              L"AutoChangeFolder"sv,              Tree.AutoChangeFolder, false},
+		{FSSF_PRIVATE,           NKeyPanelTree,              L"Enable"sv,                        Tree.Enable, false},
 		{FSSF_PRIVATE,           NKeyPanelTree,              L"MinTreeCount"sv,                  Tree.MinTreeCount, 4},
 		{FSSF_PRIVATE,           NKeyPanelTree,              L"TreeFileAttr"sv,                  Tree.TreeFileAttr, FILE_ATTRIBUTE_HIDDEN},
-#if defined(TREEFILE_PROJECT)
-		{FSSF_PRIVATE,           NKeyPanelTree,              L"CDDisk"sv,                        Tree.CDDisk, 2},
-		{FSSF_PRIVATE,           NKeyPanelTree,              L"CDDiskTemplate"sv,                Tree.strCDDisk, CDDiskTemplate},
-		{FSSF_PRIVATE,           NKeyPanelTree,              L"ExceptPath"sv,                    Tree.strExceptPath, L""sv},
-		{FSSF_PRIVATE,           NKeyPanelTree,              L"LocalDisk"sv,                     Tree.LocalDisk, 2},
-		{FSSF_PRIVATE,           NKeyPanelTree,              L"LocalDiskTemplate"sv,             Tree.strLocalDisk, LocalDiskTemplate},
-		{FSSF_PRIVATE,           NKeyPanelTree,              L"NetDisk"sv,                       Tree.NetDisk, 2},
-		{FSSF_PRIVATE,           NKeyPanelTree,              L"NetPath"sv,                       Tree.NetPath, 2},
-		{FSSF_PRIVATE,           NKeyPanelTree,              L"NetDiskTemplate"sv,               Tree.strNetDisk, NetDiskTemplate},
-		{FSSF_PRIVATE,           NKeyPanelTree,              L"NetPathTemplate"sv,               Tree.strNetPath, NetPathTemplate},
-		{FSSF_PRIVATE,           NKeyPanelTree,              L"RemovableDisk"sv,                 Tree.RemovableDisk, 2},
-		{FSSF_PRIVATE,           NKeyPanelTree,              L"RemovableDiskTemplate"sv,         Tree.strRemovableDisk, RemovableDiskTemplate},
-		{FSSF_PRIVATE,           NKeyPanelTree,              L"SaveLocalPath"sv,                 Tree.strSaveLocalPath, L""sv},
-		{FSSF_PRIVATE,           NKeyPanelTree,              L"SaveNetPath"sv,                   Tree.strSaveNetPath, L""sv},
-#endif
 		{FSSF_PRIVATE,           NKeyPluginConfirmations,    L"EvenIfOnlyOnePlugin"sv,           PluginConfirm.EvenIfOnlyOnePlugin, false},
 		{FSSF_PRIVATE,           NKeyPluginConfirmations,    L"OpenFilePlugin"sv,                PluginConfirm.OpenFilePlugin, 0},
 		{FSSF_PRIVATE,           NKeyPluginConfirmations,    L"Prefix"sv,                        PluginConfirm.Prefix, false},
@@ -2224,7 +2169,7 @@ void Options::InitConfigsData()
 		{FSSF_PRIVATE,           NKeySystemExecutor,         L"ComspecCondition"sv,              Exec.ComspecCondition, L""sv},
 		{FSSF_PRIVATE,           NKeySystemExecutor,         L"UseAssociations"sv,               Exec.UseAssociations, false},
 		{FSSF_PRIVATE,           NKeyViewer,                 L"AutoDetectCodePage"sv,            ViOpt.AutoDetectCodePage, true},
-		{FSSF_PRIVATE,           NKeyViewer,                 L"DefaultCodePage"sv,               ViOpt.DefaultCodePage, encoding::codepage::ansi()},
+		{FSSF_PRIVATE,           NKeyViewer,                 L"DefaultCodePage"sv,               ViOpt.DefaultCodePage, CP_DEFAULT},
 		{FSSF_PRIVATE,           NKeyViewer,                 L"DetectDumpMode"sv,                ViOpt.DetectDumpMode, true},
 		{FSSF_PRIVATE,           NKeyViewer,                 L"ExternalViewerName"sv,            strExternalViewer, L""sv},
 		{FSSF_PRIVATE,           NKeyViewer,                 L"F8CPs"sv,                         ViOpt.strF8CPs, L""sv},
@@ -2380,7 +2325,7 @@ static auto deserialise_sort_layers(string_view const LayersStr)
 
 	for (const auto& Str: enum_tokens(LayersStr, L" "sv))
 	{
-		if (const auto Layer = deserialise_sort_layer(Str); Layer && !contains(Layers, *Layer))
+		if (const auto Layer = deserialise_sort_layer(Str); Layer && !std::ranges::contains(Layers, *Layer))
 			Layers.emplace_back(*Layer);
 	}
 
@@ -2401,7 +2346,7 @@ void Options::ReadSortLayers()
 {
 	PanelSortLayers.resize(static_cast<size_t>(panel_sort::COUNT));
 
-	for (auto& [Layers, i]: enumerate(PanelSortLayers))
+	for (const auto& [Layers, i]: enumerate(PanelSortLayers))
 	{
 		string LayersStr;
 		if (ConfigProvider().GeneralCfg()->GetValue(NKeyPanelSortLayers, str(i), LayersStr) && !LayersStr.empty())
@@ -2794,7 +2739,7 @@ bool Options::AdvancedConfig(config_type Mode)
 	std::vector<FarListItem> items;
 	items.reserve(CurrentConfig.size());
 	std::vector<string> Strings(CurrentConfig.size());
-	std::ranges::transform(zip(CurrentConfig, Strings), std::back_inserter(items), [](const auto& i) { return std::get<0>(i).MakeListItem(std::get<1>(i)); });
+	std::ranges::transform(std::views::zip(CurrentConfig, Strings), std::back_inserter(items), [](const auto& i) { return std::get<0>(i).MakeListItem(std::get<1>(i)); });
 
 	FarList Items{ sizeof(Items), items.size(), items.data() };
 
@@ -2864,7 +2809,7 @@ void Options::ReadPanelModes()
 		}
 	};
 
-	for (auto& [Item, Index]: enumerate(std::span(m_ViewSettings).subspan(0, predefined_panel_modes_count)))
+	for (const auto& [Item, Index]: enumerate(std::span(m_ViewSettings).subspan(0, predefined_panel_modes_count)))
 	{
 		if (const auto Key = cfg->FindByName(cfg->root_key, str(Index)))
 			ReadMode(Key, Item);
@@ -3043,35 +2988,35 @@ enum enumOptionsMenu
 	MENU_OPTIONS_SAVESETUP
 };
 
-static void SetLeftRightMenuChecks(menu_item* pMenu, bool bLeft)
+static void SetLeftRightMenuChecks(menu_item_data* pMenu, bool bLeft)
 {
 	const auto pPanel = bLeft? Global->CtrlObject->Cp()->LeftPanel() : Global->CtrlObject->Cp()->RightPanel();
 
 	switch (pPanel->GetType())
 	{
 	case panel_type::FILE_PANEL:
-		pMenu[RealModeToDisplay(pPanel->GetViewMode())].SetCheck();
+		pMenu[RealModeToDisplay(pPanel->GetViewMode())].set_check(true);
 		break;
 
 	case panel_type::INFO_PANEL:
-		pMenu[MENU_PANEL_INFOPANEL].SetCheck();
+		pMenu[MENU_PANEL_INFOPANEL].set_check(true);
 		break;
 
 	case panel_type::TREE_PANEL:
-		pMenu[MENU_PANEL_TREEPANEL].SetCheck();
+		pMenu[MENU_PANEL_TREEPANEL].set_check(true);
 		break;
 
 	case panel_type::QVIEW_PANEL:
-		pMenu[MENU_PANEL_QUICKVIEW].SetCheck();
+		pMenu[MENU_PANEL_QUICKVIEW].set_check(true);
 		break;
 	}
 
-	pPanel->GetShowShortNamesMode()? pMenu[MENU_PANEL_LONGNAMES].ClearCheck() : pMenu[MENU_PANEL_LONGNAMES].SetCheck();
+	pMenu[MENU_PANEL_LONGNAMES].set_check(!pPanel->GetShowShortNamesMode());
 }
 
 void Options::ShellOptions(bool LastCommand, const MOUSE_EVENT_RECORD *MouseEvent)
 {
-	const auto ApplyViewModesNames = [this](menu_item* Menu)
+	const auto ApplyViewModesNames = [this](menu_item_data* Menu)
 	{
 		for (const auto i: std::views::iota(0uz, predefined_panel_modes_count))
 		{
@@ -3080,9 +3025,9 @@ void Options::ShellOptions(bool LastCommand, const MOUSE_EVENT_RECORD *MouseEven
 		}
 	};
 
-	const auto no_tree = Tree.TurnOffCompletely? LIF_HIDDEN : LIF_NONE;
+	const auto no_tree = Global->Opt->Tree.Enable? LIF_NONE : LIF_HIDDEN;
 
-	menu_item LeftMenu[]
+	menu_item_data LeftMenu[]
 	{
 		{ msg(lng::MMenuBriefView), LIF_SELECTED, KEY_CTRL1 },
 		{ msg(lng::MMenuMediumView), 0, KEY_CTRL2 },
@@ -3094,11 +3039,11 @@ void Options::ShellOptions(bool LastCommand, const MOUSE_EVENT_RECORD *MouseEven
 		{ msg(lng::MMenuOwnersView), 0, KEY_CTRL8 },
 		{ msg(lng::MMenuLinksView), 0, KEY_CTRL9 },
 		{ msg(lng::MMenuAlternativeView), 0, KEY_CTRL0 },
-		{ {}, LIF_SEPARATOR },
+		{ string{}, LIF_SEPARATOR },
 		{ msg(lng::MMenuInfoPanel), 0, KEY_CTRLL },
 		{ msg(lng::MMenuTreePanel), no_tree, KEY_CTRLT },
 		{ msg(lng::MMenuQuickView), 0, KEY_CTRLQ },
-		{ {}, LIF_SEPARATOR },
+		{ string{}, LIF_SEPARATOR, {} },
 		{ msg(lng::MMenuSortModes), 0, KEY_CTRLF12 },
 		{ msg(lng::MMenuLongNames), 0, KEY_CTRLN },
 		{ msg(lng::MMenuTogglePanel), 0, KEY_CTRLF1 },
@@ -3106,9 +3051,9 @@ void Options::ShellOptions(bool LastCommand, const MOUSE_EVENT_RECORD *MouseEven
 		{ msg(lng::MMenuChangeDrive), 0, KEY_ALTF1 },
 	};
 	ApplyViewModesNames(LeftMenu);
-	const auto LeftMenuStrings = VMenu::AddHotkeys(LeftMenu);
+	VMenu::DecorateItemsWithHotkeys(LeftMenu);
 
-	menu_item FilesMenu[]
+	menu_item_data FilesMenu[]
 	{
 		{ msg(lng::MMenuView), LIF_SELECTED, KEY_F3 },
 		{ msg(lng::MMenuEdit), 0, KEY_F4 },
@@ -3118,23 +3063,23 @@ void Options::ShellOptions(bool LastCommand, const MOUSE_EVENT_RECORD *MouseEven
 		{ msg(lng::MMenuCreateFolder), 0, KEY_F7 },
 		{ msg(lng::MMenuDelete), 0, KEY_F8 },
 		{ msg(lng::MMenuWipe), 0, KEY_ALTDEL },
-		{ {}, LIF_SEPARATOR },
+		{ string{}, LIF_SEPARATOR },
 		{ msg(lng::MMenuAdd), 0, KEY_SHIFTF1 },
 		{ msg(lng::MMenuExtract), 0, KEY_SHIFTF2 },
 		{ msg(lng::MMenuArchiveCommands), 0, KEY_SHIFTF3 },
-		{ {}, LIF_SEPARATOR },
+		{ string{}, LIF_SEPARATOR },
 		{ msg(lng::MMenuAttributes), 0, KEY_CTRLA },
 		{ msg(lng::MMenuApplyCommand), 0, KEY_CTRLG },
 		{ msg(lng::MMenuDescribe), 0, KEY_CTRLZ },
-		{ {}, LIF_SEPARATOR },
+		{ string{}, LIF_SEPARATOR },
 		{ msg(lng::MMenuSelectGroup), 0, KEY_ADD },
 		{ msg(lng::MMenuUnselectGroup), 0, KEY_SUBTRACT },
 		{ msg(lng::MMenuInvertSelection), 0, KEY_MULTIPLY },
 		{ msg(lng::MMenuRestoreSelection), 0, KEY_CTRLM },
 	};
-	const auto FilesMenuStrings = VMenu::AddHotkeys(FilesMenu);
+	VMenu::DecorateItemsWithHotkeys(FilesMenu);
 
-	menu_item CmdMenu[]
+	menu_item_data CmdMenu[]
 	{
 		{ msg(lng::MMenuFindFile), LIF_SELECTED, KEY_ALTF7 },
 		{ msg(lng::MMenuHistory), 0, KEY_ALTF8 },
@@ -3142,28 +3087,28 @@ void Options::ShellOptions(bool LastCommand, const MOUSE_EVENT_RECORD *MouseEven
 		{ msg(lng::MMenuFindFolder), no_tree, KEY_ALTF10 },
 		{ msg(lng::MMenuViewHistory), 0, KEY_ALTF11 },
 		{ msg(lng::MMenuFoldersHistory), 0, KEY_ALTF12 },
-		{ {}, LIF_SEPARATOR, 0 },
+		{ string{}, LIF_SEPARATOR, 0 },
 		{ msg(lng::MMenuSwapPanels), 0, KEY_CTRLU },
 		{ msg(lng::MMenuTogglePanels), 0, KEY_CTRLO },
 		{ msg(lng::MMenuCompareFolders), 0, 0 },
-		{ {}, LIF_SEPARATOR, 0 },
+		{ string{}, LIF_SEPARATOR, 0 },
 		{ msg(lng::MMenuUserMenu), 0, 0 },
 		{ msg(lng::MMenuFileAssociations), 0, 0 },
 		{ msg(lng::MMenuFolderShortcuts), 0, 0 },
 		{ msg(lng::MMenuFilter), 0, KEY_CTRLI },
-		{ {}, LIF_SEPARATOR, 0 },
+		{ string{}, LIF_SEPARATOR, 0 },
 		{ msg(lng::MMenuPluginCommands), 0, KEY_F11 },
 		{ msg(lng::MMenuWindowsList), 0, KEY_F12 },
 		{ msg(lng::MMenuProcessList), 0, KEY_CTRLW },
 		{ msg(lng::MMenuHotPlugList), 0, 0 },
 	};
-	const auto CmdMenuStrings = VMenu::AddHotkeys(CmdMenu);
+	VMenu::DecorateItemsWithHotkeys(CmdMenu);
 
-	menu_item OptionsMenu[]
+	menu_item_data OptionsMenu[]
 	{
 		{ msg(lng::MMenuSystemSettings), LIF_SELECTED },
 		{ msg(lng::MMenuPanelSettings), 0 },
-		{ msg(lng::MMenuTreeSettings), no_tree},
+		{ msg(lng::MMenuTreeSettings), 0 },
 		{ msg(lng::MMenuInterface), 0 },
 		{ msg(lng::MMenuLanguages), 0 },
 		{ msg(lng::MMenuPluginsConfig), 0 },
@@ -3174,24 +3119,24 @@ void Options::ShellOptions(bool LastCommand, const MOUSE_EVENT_RECORD *MouseEven
 		{ msg(lng::MMenuAutoCompleteSettings), 0 },
 		{ msg(lng::MMenuInfoPanelSettings), 0 },
 		{ msg(lng::MMenuMaskGroups), 0 },
-		{ {}, LIF_SEPARATOR },
+		{ string{}, LIF_SEPARATOR },
 		{ msg(lng::MMenuConfirmation), 0 },
 		{ msg(lng::MMenuFilePanelModes), 0 },
 		{ msg(lng::MMenuFileDescriptions), 0 },
 		{ msg(lng::MMenuFolderInfoFiles), 0 },
-		{ {}, LIF_SEPARATOR },
+		{ string{}, LIF_SEPARATOR },
 		{ msg(lng::MMenuViewer), 0 },
 		{ msg(lng::MMenuEditor), 0 },
 		{ msg(lng::MMenuCodePages), 0 },
-		{ {}, LIF_SEPARATOR },
+		{ string{}, LIF_SEPARATOR },
 		{ msg(lng::MMenuColors), 0 },
 		{ msg(lng::MMenuFilesHighlighting), 0 },
-		{ {}, LIF_SEPARATOR },
+		{ string{}, LIF_SEPARATOR },
 		{ msg(lng::MMenuSaveSetup), 0, KEY_SHIFTF9 },
 	};
-	const auto OptionsMenuStrings = VMenu::AddHotkeys(OptionsMenu);
+	VMenu::DecorateItemsWithHotkeys(OptionsMenu);
 
-	menu_item RightMenu[]
+	menu_item_data RightMenu[]
 	{
 		{ msg(lng::MMenuBriefView), LIF_SELECTED, KEY_CTRL1 },
 		{ msg(lng::MMenuMediumView), 0, KEY_CTRL2 },
@@ -3203,11 +3148,11 @@ void Options::ShellOptions(bool LastCommand, const MOUSE_EVENT_RECORD *MouseEven
 		{ msg(lng::MMenuOwnersView), 0, KEY_CTRL8 },
 		{ msg(lng::MMenuLinksView), 0, KEY_CTRL9 },
 		{ msg(lng::MMenuAlternativeView), 0, KEY_CTRL0 },
-		{ {}, LIF_SEPARATOR },
+		{ string{}, LIF_SEPARATOR },
 		{ msg(lng::MMenuInfoPanel), 0, KEY_CTRLL },
 		{ msg(lng::MMenuTreePanel), no_tree, KEY_CTRLT },
 		{ msg(lng::MMenuQuickView), 0, KEY_CTRLQ },
-		{ {}, LIF_SEPARATOR },
+		{ string{}, LIF_SEPARATOR },
 		{ msg(lng::MMenuSortModes), 0, KEY_CTRLF12 },
 		{ msg(lng::MMenuLongNames), 0, KEY_CTRLN },
 		{ msg(lng::MMenuTogglePanelRight), 0, KEY_CTRLF2 },
@@ -3215,7 +3160,7 @@ void Options::ShellOptions(bool LastCommand, const MOUSE_EVENT_RECORD *MouseEven
 		{ msg(lng::MMenuChangeDriveRight), 0, KEY_ALTF2 },
 	};
 	ApplyViewModesNames(RightMenu);
-	const auto RightMenuStrings = VMenu::AddHotkeys(RightMenu);
+	VMenu::DecorateItemsWithHotkeys(RightMenu);
 
 
 	HMenuData MainMenu[]
@@ -3250,8 +3195,8 @@ void Options::ShellOptions(bool LastCommand, const MOUSE_EVENT_RECORD *MouseEven
 
 			MainMenu[0].Selected = false;
 			MainMenu[HItemToShow].Selected = true;
-			MainMenu[HItemToShow].SubMenu[0].SetSelect(false);
-			MainMenu[HItemToShow].SubMenu[LastVItem].SetSelect(true);
+			MainMenu[HItemToShow].SubMenu[0].set_select(false);
+			MainMenu[HItemToShow].SubMenu[LastVItem].set_select(true);
 			Global->WindowManager->CallbackWindow([&HOptMenu](){HOptMenu->ProcessKey(Manager::Key(KEY_DOWN));});
 		}
 		else

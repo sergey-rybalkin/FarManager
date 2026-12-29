@@ -53,7 +53,6 @@ THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include "common/io.hpp"
 
 // External:
-#include "format.hpp"
 
 //----------------------------------------------------------------------------
 
@@ -1556,8 +1555,8 @@ TEST_CASE("encoding.basic")
 	std::array const Codepages
 	{
 		encoding::codepage::utf8(),
-		encoding::codepage::ansi(),
-		encoding::codepage::oem()
+		encoding::codepage::real_ansi(),
+		encoding::codepage::real_oem()
 	};
 
 	for (const auto& Codepage: Codepages)
@@ -1678,7 +1677,7 @@ ut labore et dolore magna aliqua.
 		{
 			// Lossy
 			if (i.IsUtf8 == is_utf8::no)
-				REQUIRE(contains(Str, encoding::replace_char));
+				REQUIRE(Str.contains(encoding::replace_char));
 		}
 	}
 }
@@ -1871,8 +1870,8 @@ TEST_CASE("encoding.raw_eol")
 	}
 	Tests[]
 	{
-		{CP_ACP,   '\r', '\n' },
-		{CP_OEMCP, '\r', '\n' },
+		{1252,     '\r', '\n' },
+		{850,      '\r', '\n' },
 		{37,       '\r', '%'  },
 		{500,      '\r', '%'  },
 	};

@@ -88,7 +88,6 @@ THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include "lang.hpp"
 #include "language.hpp"
 #include "taskbar.hpp"
-#include "fileowner.hpp"
 #include "colormix.hpp"
 #include "keybar.hpp"
 #include "panelctype.hpp"
@@ -112,7 +111,6 @@ THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include "common/scope_exit.hpp"
 #include "common/string_utils.hpp"
 #include "common/utility.hpp"
-#include "common/view/zip.hpp"
 
 // External:
 #include "format.hpp"
@@ -436,7 +434,7 @@ const string& FileListItem::Owner(const FileList* Owner) const
 	{
 		SCOPED_ACTION(elevation::suppress);
 
-		if (!GetFileOwner(Owner->GetComputerName(), GetItemFullName(*this, Owner), m_Owner))
+		if (!os::fs::get_file_owner(GetItemFullName(*this, Owner), Owner->GetComputerName(), m_Owner))
 		{
 			// One try is enough
 			m_Owner.clear();
@@ -998,7 +996,7 @@ long long FileList::VMProcess(int OpCode,void *vParam,long long iParam)
 						continue;
 
 					const auto NameToFind = IsRegularPanel? PointToName(i) : i;
-					const auto PartialCompare = IsRegularPanel || !contains(i, path::separator);
+					const auto PartialCompare = IsRegularPanel || !i.contains(path::separator);
 					const auto Pos = FindFile(NameToFind, PartialCompare);
 					if (Pos == -1)
 						continue;
@@ -2940,7 +2938,7 @@ bool FileList::ChangeDir(string_view const NewDir, bool IsParent, bool ResolvePa
 		{
 			Global->CtrlObject->FolderHistory->AddToHistory(m_CurDir);
 			if (!IsPopPlugin)
-				InitFSWatcher(false);
+				InitFSWatcher();
 		}
 	};
 
@@ -3616,7 +3614,7 @@ void FileList::OnSortingChange()
 void FileList::InitCurDir(string_view CurDir)
 {
 	Panel::InitCurDir(CurDir);
-	InitFSWatcher(false);
+	InitFSWatcher();
 }
 
 bool FileList::GoToFile(long idxItem)
@@ -3780,7 +3778,7 @@ bool FileList::FindPartName(string_view const Name,int Next,int Direct)
 
 	for (int I = m_CurFile + (Next ? Direct : 0); I >= 0 && static_cast<size_t>(I) < m_ListData.size(); I += Direct)
 	{
-		if (GetPlainString(Dest,I, CurrentTime) && contains(upper(Dest), strMask))
+		if (GetPlainString(Dest,I, CurrentTime) && contains_icase(Dest, strMask))
 		//if (CmpName(strMask,ListData[I].FileName,true,I==CurFile))
 		{
 			if (!IsParentDirectory(m_ListData[I]))
@@ -3800,7 +3798,7 @@ bool FileList::FindPartName(string_view const Name,int Next,int Direct)
 	{
 		if (
 			!GetPlainString(Dest, I, CurrentTime) ||
-			!contains(upper(Dest), strMask) ||
+			!contains_icase(Dest, strMask) ||
 			IsParentDirectory(m_ListData[I]) ||
 			(DirFind && !(m_ListData[I].Attributes & FILE_ATTRIBUTE_DIRECTORY))
 		)
@@ -4141,6 +4139,7 @@ long FileList::SelectFiles(int Mode, string_view const Mask)
 
 	multifilter Filter(this, FFT_SELECT);
 	bool bUseFilter = false;
+	bool SkipPath = true;
 	static auto strPrevMask = L"*.*"s;
 	/* $ 20.05.2002 IS
 	   При обработке маски, если работаем с именем файла на панели,
@@ -4168,82 +4167,98 @@ long FileList::SelectFiles(int Mode, string_view const Mask)
 	const auto DataLock = lock_data();
 	auto& m_ListData = *DataLock;
 
-	const auto& strCurName = m_ListData[m_CurFile].AlternateOrNormal(m_ShowShortNames);
-
-	if (Mode==SELECT_ADDEXT || Mode==SELECT_REMOVEEXT)
+	switch (Mode)
 	{
-		const auto [Name, Ext] = name_ext(strCurName);
+	case SELECT_INVERT:
+	case SELECT_INVERTALL:
+	case SELECT_INVERTFILES:
+		break;
 
-		if (!Ext.empty())
+	case SELECT_ADDEXT:
+	case SELECT_REMOVEEXT:
 		{
-			// Учтем тот момент, что расширение может содержать символы-разделители
-			strRawMask = far::format(L"\"*{}\""sv, Ext);
-			WrapBrackets=true;
-		}
-		else
-		{
-			strMask = L"*."sv;
-		}
-		Mode=(Mode==SELECT_ADDEXT)? SELECT_ADD:SELECT_REMOVE;
-	}
-	else
-	{
-		if (Mode==SELECT_ADDNAME || Mode==SELECT_REMOVENAME)
-		{
-			// Учтем тот момент, что имя может содержать символы-разделители
+			const auto& strCurName = PointToName(m_ListData[m_CurFile].AlternateOrNormal(m_ShowShortNames));
 			const auto [Name, Ext] = name_ext(strCurName);
-			strRawMask = far::format(L"\"{}.*\""sv, Name);
-			WrapBrackets=true;
-			Mode=(Mode==SELECT_ADDNAME) ? SELECT_ADD:SELECT_REMOVE;
-		}
-		else
-		{
-			if (Mode==SELECT_ADD || Mode==SELECT_REMOVE)
+
+			if (!Ext.empty())
 			{
-				SelectDlg[sf_edit].strData = strPrevMask;
-				SelectDlg[sf_doublebox].strData = msg(Mode == SELECT_ADD? lng::MSelectTitle : lng::MUnselectTitle);
+				// Учтем тот момент, что расширение может содержать символы-разделители
+				strRawMask = far::format(L"\"*{}\""sv, Ext);
+				WrapBrackets = true;
+			}
+			else
+			{
+				strMask = L"*."sv;
+			}
+			Mode = Mode == SELECT_ADDEXT? SELECT_ADD : SELECT_REMOVE;
+		}
+		break;
 
+	case SELECT_ADDNAME:
+	case SELECT_REMOVENAME:
+		{
+			const auto& strCurName = PointToName(m_ListData[m_CurFile].AlternateOrNormal(m_ShowShortNames));
+			const auto [Name, Ext] = name_ext(strCurName);
+			// Учтем тот момент, что имя может содержать символы-разделители
+			strRawMask = far::format(LR"("{}.*")"sv, Name);
+			WrapBrackets = true;
+			Mode = Mode == SELECT_ADDNAME? SELECT_ADD : SELECT_REMOVE;
+		}
+		break;
+
+	case SELECT_ADD:
+	case SELECT_REMOVE:
+		{
+			SkipPath = false;
+			SelectDlg[sf_edit].strData = strPrevMask;
+			SelectDlg[sf_doublebox].strData = msg(Mode == SELECT_ADD? lng::MSelectTitle : lng::MUnselectTitle);
+
+			{
+				const auto Dlg = Dialog::create(SelectDlg);
+				Dlg->SetHelp(L"SelectFiles"sv);
+				Dlg->SetPosition({ -1, -1, 55, 7 });
+				Dlg->SetId(Mode == SELECT_ADD? SelectDialogId : UnSelectDialogId);
+
+				for (;;)
 				{
-					const auto Dlg = Dialog::create(SelectDlg);
-					Dlg->SetHelp(L"SelectFiles"sv);
-					Dlg->SetPosition({ -1, -1, 55, 7 });
-					Dlg->SetId(Mode==SELECT_ADD?SelectDialogId:UnSelectDialogId);
+					Dlg->ClearDone();
+					Dlg->Process();
 
-					for (;;)
+					if (Dlg->GetExitCode() == sf_button_filter)
 					{
-						Dlg->ClearDone();
-						Dlg->Process();
+						filters::EditFilters(Filter.area(), Filter.panel());
+						//Рефреш текущему времени для фильтра сразу после выхода из диалога
+						Filter.UpdateCurrentTime();
+						bUseFilter = true;
+						break;
+					}
 
-						if (Dlg->GetExitCode() == sf_button_filter)
-						{
-							filters::EditFilters(Filter.area(), Filter.panel());
-							//Рефреш текущему времени для фильтра сразу после выхода из диалога
-							Filter.UpdateCurrentTime();
-							bUseFilter = true;
-							break;
-						}
+					if (Dlg->GetExitCode() != sf_button_ok)
+						return 0;
 
-						if (Dlg->GetExitCode() != sf_button_ok)
-							return 0;
+					strMask = SelectDlg[sf_edit].strData;
 
-						strMask = SelectDlg[sf_edit].strData;
-
-						if (FileMask.assign(strMask)) // Проверим вводимые пользователем маски на ошибки
-						{
-							strPrevMask = strMask;
-							break;
-						}
+					if (FileMask.assign(strMask)) // Проверим вводимые пользователем маски на ошибки
+					{
+						strPrevMask = strMask;
+						break;
 					}
 				}
 			}
-			else if (Mode==SELECT_ADDMASK || Mode==SELECT_REMOVEMASK || Mode==SELECT_INVERTMASK)
-			{
-				strMask = Mask;
-
-				if (!FileMask.assign(strMask)) // Проверим маски на ошибки
-					return 0;
-			}
 		}
+		break;
+
+	case SELECT_ADDMASK:
+	case SELECT_REMOVEMASK:
+	case SELECT_INVERTMASK:
+		{
+			SkipPath = false;
+			strMask = Mask;
+
+			if (!FileMask.assign(strMask)) // Проверим маски на ошибки
+				return 0;
+		}
+		break;
 	}
 
 	SaveSelection();
@@ -4274,7 +4289,7 @@ long FileList::SelectFiles(int Mode, string_view const Mask)
 				Mode != SELECT_INVERT &&
 				Mode != SELECT_INVERTALL &&
 				Mode != SELECT_INVERTFILES &&
-				!(bUseFilter? Filter.FileInFilter(i) : FileMask.check(i.AlternateOrNormal(m_ShowShortNames)))
+				!(bUseFilter? Filter.FileInFilter(i) : FileMask.check(SkipPath? PointToName(i.AlternateOrNormal(m_ShowShortNames)) : i.AlternateOrNormal(m_ShowShortNames)))
 			)
 				continue;
 
@@ -4709,7 +4724,7 @@ void FileList::EditFilter()
 
 static int select_sort_layer(std::vector<std::pair<panel_sort, sort_order>> const& SortLayers)
 {
-	std::vector<menu_item> AvailableSortModesMenuItems(static_cast<size_t>(panel_sort::COUNT));
+	std::vector<menu_item_data> AvailableSortModesMenuItems(static_cast<size_t>(panel_sort::COUNT));
 	auto VisibleCount = AvailableSortModesMenuItems.size();
 
 	for (const auto& i: SortModes)
@@ -4746,11 +4761,11 @@ static void edit_sort_layers(int MenuPos)
 
 	auto& SortLayers = Global->Opt->PanelSortLayers[SortMode];
 
-	std::vector<menu_item> SortLayersMenuItems;
+	std::vector<menu_item_data> SortLayersMenuItems;
 	SortLayersMenuItems.reserve(SortLayers.size());
 	std::ranges::transform(SortLayers, std::back_inserter(SortLayersMenuItems), [](std::pair<panel_sort, sort_order> const& Layer)
 	{
-		return menu_item{ msg(SortModes[static_cast<size_t>(Layer.first)].Label), LIF_CHECKED | order_indicator(Layer.second) };
+		return menu_item_data{ msg(SortModes[static_cast<size_t>(Layer.first)].Label), LIF_CHECKED | order_indicator(Layer.second) };
 	});
 
 	SortLayersMenuItems.front().Flags |= LIF_DISABLE;
@@ -4803,8 +4818,8 @@ static void edit_sort_layers(int MenuPos)
 				{
 					const auto NewSortModeIndex = std::ranges::find(SortModes, Result, &sort_mode::MenuPosition) - SortModes;
 					const auto Order = SortModes[NewSortModeIndex].DefaultLayers.begin()->second;
-					SortLayersMenu->at(Pos).Name = msg(SortModes[NewSortModeIndex].Label);
-					SortLayersMenu->at(Pos).SetCustomCheck(order_indicator(Order));
+					SortLayersMenu->at(Pos).set_name(msg(SortModes[NewSortModeIndex].Label));
+					SortLayersMenu->at(Pos).set_check(order_indicator(Order));
 					SortLayers[Pos] = { static_cast<panel_sort>(NewSortModeIndex), Order };
 					SortLayersMenu->Redraw();
 				}
@@ -4880,7 +4895,7 @@ static void edit_sort_layers(int MenuPos)
 
 void FileList::SelectSortMode()
 {
-	std::vector<menu_item> SortMenu(std::size(SortModes));
+	std::vector<menu_item_data> SortMenu(std::size(SortModes));
 	for (const auto& i: SortModes)
 	{
 		auto& Item = SortMenu[i.MenuPosition];
@@ -4889,7 +4904,7 @@ void FileList::SelectSortMode()
 		Item.AccelKey = i.MenuKey;
 	}
 
-	static const menu_item MenuSeparator{ {}, LIF_SEPARATOR };
+	static const menu_item_data MenuSeparator{ string{}, LIF_SEPARATOR };
 
 	OpenMacroPluginInfo ompInfo{ MCT_GETCUSTOMSORTMODES };
 	MacroPluginReturn const* mpr{};
@@ -4907,7 +4922,7 @@ void FileList::SelectSortMode()
 				SortMenu.emplace_back(MenuSeparator);
 				for (size_t i=0; i < mpr->Count; i += 3)
 				{
-					SortMenu.emplace_back(menu_item{ mpr->Values[i + 2].String });
+					SortMenu.emplace_back(menu_item_data{ mpr->Values[i + 2].String, {} });
 				}
 			}
 			else
@@ -4918,8 +4933,8 @@ void FileList::SelectSortMode()
 	const auto SetCheckAndSelect = [&](size_t const Index)
 	{
 		auto& MenuItem = SortMenu[Index];
-		MenuItem.SetCustomCheck(order_indicator(m_ReverseSortOrder? sort_order::descend : sort_order::ascend));
-		MenuItem.SetSelect(true);
+		MenuItem.set_check(order_indicator(m_ReverseSortOrder? sort_order::descend : sort_order::ascend));
+		MenuItem.set_select(true);
 	};
 
 	if (m_SortMode < panel_sort::COUNT)
@@ -4950,7 +4965,7 @@ void FileList::SelectSortMode()
 
 		SortOptCount
 	};
-	const menu_item InitSortMenuOptions[]
+	const menu_item_data InitSortMenuOptions[]
 	{
 		{ msg(lng::MMenuSortUseGroups), GetSortGroups()? MIF_CHECKED : 0, KEY_SHIFTF11 },
 		{ msg(lng::MMenuSortSelectedFirst), SelectedFirst? MIF_CHECKED : 0, KEY_SHIFTF12 },
@@ -4967,7 +4982,7 @@ void FileList::SelectSortMode()
 	bool PlusPressed = false;
 
 	{
-		const auto MenuStrings = VMenu::AddHotkeys(SortMenu);
+		VMenu::DecorateItemsWithHotkeys(SortMenu);
 
 		const auto SortModeMenu = VMenu2::create(msg(lng::MMenuSortTitle), SortMenu);
 		SortModeMenu->SetHelp(L"PanelCmdSort"sv);
@@ -5379,8 +5394,6 @@ void FileList::CountDirSize(bool IsRealNames)
 	SortFileList(true);
 	ShowFileList();
 	Parent()->Redraw();
-
-	InitFSWatcher(true);
 }
 
 
@@ -5428,17 +5441,15 @@ plugin_panel* FileList::OpenFilePlugin(const string& FileName, int PushPrev, OPE
 	}
 
 	auto hNewPlugin = OpenPluginForFile(FileName, 0, Type, StopProcessing);
-	const auto hNewPluginRawCopy = hNewPlugin.get();
+	if (!hNewPlugin)
+		return {};
 
-	if (hNewPlugin)
-	{
-		if (PushPrev)
-			PrevDataList.emplace_back(FileName, std::move(m_ListData), m_CurTopFile);
+	if (PushPrev)
+		PrevDataList.emplace_back(FileName, std::move(m_ListData), m_CurTopFile);
 
-		SetAndUpdateFilePlugin(FileName, std::move(hNewPlugin));
-	}
+	SetAndUpdateFilePlugin(FileName, std::move(hNewPlugin));
 
-	return hNewPluginRawCopy;
+	return PluginsList.back()->m_Plugin.get();
 }
 //
 void FileList::PushFilePlugin(const string& FileName, std::unique_ptr<plugin_panel>&& hNewPlugin)
@@ -5981,7 +5992,7 @@ size_t FileList::FileListToPluginItem2(const FileListItem& fi,FarGetPluginPanelI
 		}
 
 		size_t ColumnOffset = ColumnsDataOffset;
-		for (const auto& [Column, Data]: zip(fi.CustomColumns, std::span(const_cast<const wchar_t**>(gpi->Item->CustomColumnData), fi.CustomColumns.size())))
+		for (const auto& [Column, Data]: std::views::zip(fi.CustomColumns, std::span(const_cast<const wchar_t**>(gpi->Item->CustomColumnData), fi.CustomColumns.size())))
 		{
 			if (!Column)
 			{
@@ -7304,7 +7315,7 @@ void FileList::UpdateIfChanged(bool Changed)
 	Update(UPDATE_KEEP_SELECTION);
 }
 
-void FileList::InitFSWatcher(bool CheckTree)
+void FileList::InitFSWatcher()
 {
 	if (m_PanelMode == panel_mode::PLUGIN_PANEL)
 		return;
@@ -7321,7 +7332,7 @@ void FileList::InitFSWatcher(bool CheckTree)
 
 	if (Global->Opt->AutoUpdateRemoteDrive || (!Global->Opt->AutoUpdateRemoteDrive && DriveType != DRIVE_REMOTE) || Type == root_type::volume)
 	{
-		FSWatcher.emplace(m_BackgroundUpdater->event_id(), m_CurDir, CheckTree);
+		FSWatcher.emplace(m_BackgroundUpdater->event_id(), m_CurDir);
 	}
 }
 
@@ -8330,7 +8341,7 @@ bool FileList::ConvertName(const string_view SrcName, string& strDest, const siz
 	          ((FileAttr & FILE_ATTRIBUTE_DIRECTORY) && (m_ViewSettings.Flags & PVS_FOLDERALIGNEXTENSIONS))) &&
 	        SrcLength <= MaxLength &&
 	        (Extension = name_ext(SrcName).second).size() > 1 && Extension.size() != SrcName.size() &&
-	        (SrcName.size() > 2 || SrcName[0] != L'.') && !contains(Extension, L' '))
+	        (SrcName.size() > 2 || SrcName[0] != L'.') && !Extension.contains(L' '))
 	{
 		Extension.remove_prefix(1);
 		auto Name = SrcName.substr(0, SrcName.size() - Extension.size());
@@ -8747,7 +8758,7 @@ void FileList::ShowList(int ShowStatus,int StartColumn)
 						}
 					}
 
-					Text(fit_to_left(ColumnData + CurLeftPos, ColumnWidth));
+					Text(pad_right(ColumnData + CurLeftPos, ColumnWidth), ColumnWidth);
 				}
 				else
 				{
@@ -9016,7 +9027,7 @@ void FileList::ShowList(int ShowStatus,int StartColumn)
 							if (pos != string::npos)
 								DizText.remove_suffix(DizText.size() - pos);
 
-							Text(fit_to_left(string(DizText), ColumnWidth));
+							Text(pad_right(string(DizText), ColumnWidth), ColumnWidth);
 							break;
 						}
 
@@ -9050,7 +9061,7 @@ void FileList::ShowList(int ShowStatus,int StartColumn)
 								}
 							}
 
-							Text(fit_to_left(Owner.substr(Offset + CurLeftPos), ColumnWidth));
+							Text(pad_right(Owner.substr(Offset + CurLeftPos), ColumnWidth), ColumnWidth);
 							break;
 						}
 
